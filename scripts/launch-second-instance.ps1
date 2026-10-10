@@ -2,7 +2,7 @@
 # Bypasses Steam single-instance detection via Goldberg DLL in D:\WoL-P2.
 # Bypasses native mutex check by closing the handle in the first instance.
 #
-# ONE-TIME SETUP: run .\setup-p2-folder.ps1 first.
+# ONE-TIME SETUP: run .\scripts\setup-p2-folder.ps1 first.
 
 param(
     [string]$P2Exe = "D:\WoL-P2\WizardOfLegend.exe"
@@ -35,7 +35,7 @@ if ($mutexLine) {
 
 # 2. Launch P2 on the same desktop
 if (-not (Test-Path $P2Exe)) {
-    Write-Error "P2 exe not found: $P2Exe`nRun .\setup-p2-folder.ps1 first."
+    Write-Error "P2 exe not found: $P2Exe`nRun .\scripts\setup-p2-folder.ps1 first."
     exit 1
 }
 Write-Host "[3] Launching P2..."

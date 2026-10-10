@@ -179,7 +179,7 @@ Please include `BepInEx/LogOutput.log` from every player involved, and describe 
 
 The mod is open source under the [MIT License](LICENSE): you can read the code, audit it,
 modify it and share your changes. To build it yourself or contribute, see
-[BUILDING.md](BUILDING.md). Third-party components are listed in
+[docs/BUILDING.md](docs/BUILDING.md). Third-party components are listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 This is an unofficial fan project, not affiliated with or endorsed by the makers of Wizard of

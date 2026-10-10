@@ -17,7 +17,7 @@
 # NOTE: keep this file PURE ASCII. PowerShell 5.1 parses BOM-less .ps1 files
 # as ANSI, so any non-ASCII character corrupts parsing.
 #
-# Usage:  .\run-autotest.ps1 [-Scenario udp-validate] [-TimeoutSec 240] [-SkipBuild] [-UseTcp]
+# Usage:  .\scripts\run-autotest.ps1 [-Scenario udp-validate] [-TimeoutSec 240] [-SkipBuild] [-UseTcp]
 
 param(
     [string]$Scenario = "udp-validate",
@@ -46,14 +46,14 @@ $script:pinnedTcp = $false   # A4: tracks whether THIS run pinned UseUDP=false
 
 $p1Cfg     = Join-Path $P1Dir "BepInEx\config\dev.wol.multiplayer.cfg"
 $p1Log     = Join-Path $P1Dir "BepInEx\LogOutput.log"
-$repoRoot  = $PSScriptRoot   # this script lives at the repo root
+$repoRoot  = Split-Path -Parent $PSScriptRoot   # this script lives in <repo>/scripts/
 
 # Instance table: [0]=host (Steam), [1..]=clients (Goldberg folders).
 $instanceDirs = @($P1Dir)
 for ($i = 2; $i -le $Instances; $i++) { $instanceDirs += "D:\WoL-P$i" }
 foreach ($dir in $instanceDirs[1..($instanceDirs.Count - 1)]) {
     if (-not (Test-Path "$dir\WizardOfLegend.exe")) {
-        throw "Instance folder not provisioned: $dir (run .\setup-pn-folder.ps1)"
+        throw "Instance folder not provisioned: $dir (run .\scripts\setup-pn-folder.ps1)"
     }
 }
 

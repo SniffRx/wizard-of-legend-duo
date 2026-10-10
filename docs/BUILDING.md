@@ -1,7 +1,7 @@
 # Building and contributing
 
 This guide is for people who want to read, modify or contribute to the mod. If you just want to
-play, see [README.md](README.md) - you never need to build anything.
+play, see [README.md](../README.md) - you never need to build anything.
 
 ## How the project fits together
 
@@ -9,9 +9,25 @@ play, see [README.md](README.md) - you never need to build anything.
   game runs Unity's legacy .NET 3.5 Mono runtime. Libraries built for newer .NET will not load.
 - **Host-authoritative networking**: the host simulates the game and streams authoritative
   state; clients run local, input-driven copies corrected by that stream.
-- Start with **[AGENTS.md](AGENTS.md)** for the architecture summary, working rules and the
+- Start with **[AGENTS.md](../AGENTS.md)** for the architecture summary, working rules and the
   gotchas that have bitten this project before. **[PROGRESS.md](PROGRESS.md)** is the full design
   history: why each decision was made and the root cause of every significant bug.
+
+## Repository layout
+
+```
+WolMultiplayer/            the mod (a single C# project)
+  Network/                 transports (UDP/TCP), session, handshake and state sync
+  AutoTest/                automated test scenarios (Debug builds only)
+  Assets/WolHud/           HUD icons shipped with the mod
+  lib/                     bundled dependencies (LiteNetLib, a small .NET stub + its source)
+  *.cs                     Harmony patches and gameplay sync, one file per subsystem
+scripts/                   Windows PowerShell tooling: test harness, multi-instance setup
+docs/                      BUILDING.md (this file), PROGRESS.md (design history)
+local.props.example        template for your machine-specific build settings
+```
+
+All commands below are run from the repository root.
 
 ## Prerequisites
 
@@ -39,7 +55,7 @@ dotnet build WolMultiplayer/WolMultiplayer.csproj -c Release -p:GameDir="D:\Game
 
 Output: `WolMultiplayer/bin/Release/net35/WolMultiplayer.dll`. Install it the same way as a
 release: copy it, `WolMultiplayer/lib/LiteNetLib.dll`, `WolMultiplayer/lib/System.Runtime.Serialization.dll`
-and the `WolMultiplayer/wifi_*.png` icons (into a `WolHud` folder) into `BepInEx/plugins/`.
+and the `WolMultiplayer/Assets/WolHud` folder into `BepInEx/plugins/`.
 
 | Setting (local.props or `-p:`) | Purpose |
 |---|---|
@@ -70,25 +86,26 @@ commit decompiled game code**; it is the game developer's copyrighted work.
 The easiest way is two computers, each with the game and the mod. Testing on one PC needs a
 second copy of the game that can run alongside the first:
 
-- `setup-p2-folder.ps1` creates a lightweight second game folder (default `D:\WoL-P2`) that links
+- `scripts/setup-p2-folder.ps1` creates a lightweight second game folder (default `D:\WoL-P2`) that links
   to your real install's data and uses the [Goldberg Steam Emulator](https://gitlab.com/Mr_Goldberg/goldberg_emulator)
   so Steam's single-instance check doesn't block it. You still need to own the game.
-- `setup-pn-folder.ps1 -Slot 3` (and `-Slot 4`) creates further instances for 3-4 player tests.
-- `launch-second-instance.ps1` starts the second instance next to a running first one.
+- `scripts/setup-pn-folder.ps1 -Slot 3` (and `-Slot 4`) creates further instances for 3-4
+  player tests.
+- `scripts/launch-second-instance.ps1` starts the second instance next to a running first one.
 
 Script defaults reflect the original author's paths (`D:\SteamLibrary\...`, `D:\WoL-P2`); pass
 parameters to override them.
 
 ### Automated harness (Windows)
 
-`run-autotest.ps1` builds Debug, writes each instance's config to run a named scenario, launches
+`scripts/run-autotest.ps1` builds Debug, writes each instance's config to run a named scenario, launches
 2-4 game instances, watches their logs for `[AUTOTEST] PASS|FAIL` results, captures window
 screenshots, and prints a verdict (exit code 0 PASS, 1 FAIL, 2 INCOMPLETE, 3 ERROR, 4 STUCK):
 
 ```
-.\run-autotest.ps1 -Scenario udp-validate
-.\run-autotest.ps1 -Scenario versus-duel-4p -Instances 4
-.\run-autotest.ps1 -Scenario tcp-regression -UseTcp
+.\scripts\run-autotest.ps1 -Scenario udp-validate
+.\scripts\run-autotest.ps1 -Scenario versus-duel-4p -Instances 4
+.\scripts\run-autotest.ps1 -Scenario tcp-regression -UseTcp
 ```
 
 - **It force-closes every running Wizard of Legend process** at start and end. Steam must be
@@ -114,4 +131,4 @@ screenshots, and prints a verdict (exit code 0 PASS, 1 FAIL, 2 INCOMPLETE, 3 ERR
 - Releases: see "Publishing a release" in AGENTS.md.
 
 By contributing you agree that your contributions are licensed under the project's
-[MIT License](LICENSE).
+[MIT License](../LICENSE).

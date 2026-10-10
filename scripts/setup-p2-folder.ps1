@@ -6,7 +6,7 @@
 #   https://gitlab.com/Mr_Goldberg/goldberg_emulator/-/releases  (get the Windows zip)
 #   Extract it somewhere, then pass the path below.
 #
-# Usage: .\setup-p2-folder.ps1 -GoldbergDir "C:\path\to\goldberg"
+# Usage: .\scripts\setup-p2-folder.ps1 -GoldbergDir "C:\path\to\goldberg"
 
 param(
     [string]$GameDir    = "D:\SteamLibrary\steamapps\common\Wizard of Legend",
@@ -37,7 +37,7 @@ Goldberg steam_api64.dll not found.
 1. Download from: https://github.com/otavepto/gbe_fork/releases
    (get the zip for Windows x64 - look for 'experimental' or 'release' build)
 2. Extract it to a folder
-3. Re-run: .\setup-p2-folder.ps1 -GoldbergDir "C:\path\to\extracted\goldberg"
+3. Re-run: .\scripts\setup-p2-folder.ps1 -GoldbergDir "C:\path\to\extracted\goldberg"
 "@
     exit 1
 }
@@ -76,4 +76,4 @@ foreach ($item in @("winhttp.dll", "doorstop_config.ini", ".doorstop_version", "
 
 Write-Host ""
 Write-Host "P2 folder ready at: $P2Dir"
-Write-Host "Run .\launch-second-instance.ps1 to start both instances."
+Write-Host "Run .\scripts\launch-second-instance.ps1 to start both instances."

@@ -3,7 +3,7 @@
 # first (works for hardware-accelerated windows, no focus steal); falls back to
 # bring-to-front + screen copy if the frame comes back empty.
 #
-# Usage: .\capture-window.ps1 -ProcessId 12345 -OutPath C:\temp\p1.png
+# Usage: .\scripts\capture-window.ps1 -ProcessId 12345 -OutPath C:\temp\p1.png
 
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,

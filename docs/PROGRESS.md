@@ -3,8 +3,9 @@
 > **About this document.** This is the project's full design history and engineering log:
 > every major decision with its reasoning, every significant bug with its root cause, and the
 > evidence behind each claim. It is long and chronological by design — later sections supersede
-> earlier ones. For the current architecture and working rules, start with `AGENTS.md`; for
-> building and testing, see `BUILDING.md`.
+> earlier ones. For the current architecture and working rules, start with
+> [AGENTS.md](../AGENTS.md) at the repository root; for building and testing, see
+> [BUILDING.md](BUILDING.md).
 >
 > Notes for readers of the public repository:
 > - Commit hashes quoted below refer to the original private development repository, which was

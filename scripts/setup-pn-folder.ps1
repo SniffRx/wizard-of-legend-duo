@@ -4,8 +4,8 @@
 #
 # By default reuses the Goldberg DLL already deployed in D:\WoL-P2 so no download
 # is needed. Usage:
-#   .\setup-pn-folder.ps1 -Slot 3
-#   .\setup-pn-folder.ps1 -Slot 4 -GoldbergSource "C:\path\steam_api64.dll"
+#   .\scripts\setup-pn-folder.ps1 -Slot 3
+#   .\scripts\setup-pn-folder.ps1 -Slot 4 -GoldbergSource "C:\path\steam_api64.dll"
 
 param(
     [Parameter(Mandatory = $true)][int]$Slot,

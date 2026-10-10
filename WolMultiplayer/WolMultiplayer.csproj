@@ -45,7 +45,7 @@
          IgnoreDataMemberAttribute, which the game's Mono lacks). -->
     <DeployDependency Include="$(MSBuildProjectDirectory)\lib\LiteNetLib.dll" />
     <DeployDependency Include="$(MSBuildProjectDirectory)\lib\System.Runtime.Serialization.dll" />
-    <DeployIcon Include="$(MSBuildProjectDirectory)\wifi_*.png" />
+    <DeployIcon Include="$(MSBuildProjectDirectory)\Assets\WolHud\*.png" />
   </ItemGroup>
 
   <Target Name="CopyToPlugins" AfterTargets="Build" Condition="'$(DeployOnBuild)' == 'true'">

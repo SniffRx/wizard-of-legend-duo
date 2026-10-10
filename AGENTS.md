@@ -1,9 +1,10 @@
 # AGENTS.md - Wizard of Legend Online Multiplayer Mod
 
 > Orientation + operating manual for anyone (human or AI agent) working on this project.
-> `PROGRESS.md` is the canonical deep context (architecture, every design decision, fix-logs,
-> evidence, roadmap, hard rules). Read it before making changes. `BUILDING.md` covers building
-> and testing. This file is the fast entry point and carries the working rules.
+> `docs/PROGRESS.md` is the canonical deep context (architecture, every design decision,
+> fix-logs, evidence, roadmap, hard rules). Read it before making changes. `docs/BUILDING.md`
+> covers building and testing. This file is the fast entry point and carries the working rules.
+> (Below, "PROGRESS.md" always means `docs/PROGRESS.md`.)
 > Last refreshed 2026-10-11.
 >
 > Keep this file PURE ASCII (see "Encoding" below - non-ASCII has corrupted docs here before).
@@ -55,7 +56,7 @@ the stream (own wizard predicted locally, snapped only on gross divergence).
 
 ---
 
-## Build, deploy, test (details in BUILDING.md)
+## Build, deploy, test (details in docs/BUILDING.md)
 
 - Machine-specific paths go in the git-ignored `local.props` (copy `local.props.example`):
   `GameDir` (game folder), optional `ExtraDeployDirs` (extra test instances), `DeployOnBuild`.
@@ -65,7 +66,7 @@ the stream (own wizard predicted locally, snapped only on gross divergence).
   configured game folder's `BepInEx/plugins` - overwriting any release install there.
 - **Release** (`-c Release`) = what players get: no AutoTest code, never deploys.
 - **Automated harness** (the agent CAN run the game - only with the owner's go-ahead):
-  `.\run-autotest.ps1 -Scenario <name> [-Instances 2..4] [-UseTcp] [-SkipBuild] [-TimeoutSec N]`.
+  `.\scripts\run-autotest.ps1 -Scenario <name> [-Instances 2..4] [-UseTcp] [-SkipBuild] [-TimeoutSec N]`.
   Launches the host via Steam (Steam must be running) and clients from `D:\WoL-PN`-style
   Goldberg instance folders, tails logs for `[AUTOTEST] PASS|FAIL` / `[AUTOTEST-RESULT]`,
   captures PNGs, aggregates coverage tags, prints a verdict (exit 0 PASS, 1 FAIL, 2 INCOMPLETE,
@@ -89,7 +90,7 @@ the stream (own wizard predicted locally, snapped only on gross divergence).
 3. Zip with FORWARD-SLASH entry names (do NOT use PowerShell 5.1 `Compress-Archive` - it writes
    backslash paths that break on macOS/Linux): `WolMultiplayer.dll` (bin/Release/net35),
    `LiteNetLib.dll` + `System.Runtime.Serialization.dll` (lib/), and `WolHud/wifi_*.png`
-   (from `WolMultiplayer/*.png`). Name it `WolMultiplayer-vX.Y.Z.zip`; record its SHA-256.
+   (from `WolMultiplayer/Assets/WolHud/`). Name it `WolMultiplayer-vX.Y.Z.zip`; record its SHA-256.
 4. `gh release create vX.Y.Z WolMultiplayer-vX.Y.Z.zip --title vX.Y.Z --notes-file <notes>`
    (include the SHA-256 in the notes). Binaries live only in GitHub Releases, never in the repo.
 CI builds are not possible: compiling needs the game's own DLLs, which can't be uploaded.
@@ -218,13 +219,15 @@ WolMultiplayer/
     SpawnSync.cs / LayoutSync.cs   record/replay data structures
   AutoTest/                  DEBUG-only scenario runner, proofs, coverage probe, debug markers
   lib/                       LiteNetLib.dll (MIT), System.Runtime.Serialization.dll (stub), SrsStub/
-  wifi_*.png                 HUD signal icons (deployed to BepInEx/plugins/WolHud/)
-run-autotest.ps1             automated multi-instance harness
-capture-window.ps1           window -> PNG capture used by the harness
-setup-p2-folder.ps1 / setup-pn-folder.ps1 / launch-second-instance.ps1   multi-instance setup
+  Assets/WolHud/             HUD signal icons (deployed to BepInEx/plugins/WolHud/)
+scripts/
+  run-autotest.ps1           automated multi-instance harness (resolves repo root as ..\)
+  capture-window.ps1         window -> PNG capture used by the harness
+  setup-p2-folder.ps1 / setup-pn-folder.ps1 / launch-second-instance.ps1   multi-instance setup
+docs/
+  BUILDING.md                build, test, contribute
+  PROGRESS.md                full design history (canonical deep context)
 local.props.example          template for machine-specific build settings
 README.md / CHANGELOG.md     player-facing docs
-BUILDING.md                  build, test, contribute
-PROGRESS.md                  full design history (canonical deep context)
 LICENSE / THIRD-PARTY-NOTICES.md
 ```

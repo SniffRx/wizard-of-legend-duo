@@ -175,6 +175,16 @@ Open an issue on the
 [Issues page](https://github.com/SlightlyEpic/wizard-of-legend-multiplayer-mod/issues).
 Please include `BepInEx/LogOutput.log` from every player involved, and describe what happened.
 
+## Source code and license
+
+The mod is open source under the [MIT License](LICENSE): you can read the code, audit it,
+modify it and share your changes. To build it yourself or contribute, see
+[BUILDING.md](BUILDING.md). Third-party components are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+This is an unofficial fan project, not affiliated with or endorsed by the makers of Wizard of
+Legend.
+
 ## Uninstalling
 
 Delete `WolMultiplayer.dll`, `LiteNetLib.dll`, `System.Runtime.Serialization.dll` and the

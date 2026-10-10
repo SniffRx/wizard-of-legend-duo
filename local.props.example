@@ -1,0 +1,15 @@
+<!-- Copy this file to "local.props" (same folder; it is git-ignored) and edit the paths.
+     Everything here is optional - the build falls back to the standard Steam location. -->
+<Project>
+  <PropertyGroup>
+    <!-- Your Wizard of Legend install folder (the one containing WizardOfLegend.exe). -->
+    <GameDir>C:\Program Files (x86)\Steam\steamapps\common\Wizard of Legend</GameDir>
+
+    <!-- Optional: more game folders that Debug builds should also deploy to, e.g. extra
+         instances for multi-instance testing (see BUILDING.md). Semicolon-separated. -->
+    <!-- <ExtraDeployDirs>D:\WoL-P2;D:\WoL-P3;D:\WoL-P4</ExtraDeployDirs> -->
+
+    <!-- Optional: set to false to stop Debug builds from deploying into the game. -->
+    <!-- <DeployOnBuild>false</DeployOnBuild> -->
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>System.Runtime.Serialization</AssemblyName>
+    <RootNamespace>System.Runtime.Serialization</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- Match the version LiteNetLib's compiled reference asks for exactly. -->
+    <AssemblyVersion>3.0.0.0</AssemblyVersion>
+    <Version>3.0.0.0</Version>
+  </PropertyGroup>
+
+  <!-- Minimal net35 stand-in for the real framework assembly, compiled so the
+       game's .NET 3.5 Mono can load it. Exists ONLY to satisfy LiteNetLib's
+       NetSerializer reflection path: LiteNetLib.NetManager's CONSTRUCTOR
+       unconditionally builds a NatPunchModule, which registers
+       NatIntroduceResponsePacket through NetSerializer.Register<T>, which
+       reflects over [IgnoreDataMemberAttribute]. That attribute lives in
+       System.Runtime.Serialization, which the game's Managed folder does not
+       ship -> FileNotFoundException at NetManager construction (found live
+       2026-08-25 via the AutoTest udp-validate run). This stub provides just
+       that attribute type; nothing else touches this assembly. -->
+
+  <ItemGroup>
+    <Compile Include="IgnoreDataMemberAttribute.cs" />
+  </ItemGroup>
+
+</Project>

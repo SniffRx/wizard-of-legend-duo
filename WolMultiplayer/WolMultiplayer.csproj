@@ -1,0 +1,110 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Machine-specific settings (game location, extra test instances) live in an
+       untracked ../local.props - copy ../local.props.example and edit it, or pass
+       -p:GameDir="..." on the command line. See BUILDING.md. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\local.props" Condition="Exists('$(MSBuildThisFileDirectory)..\local.props')" />
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>WolMultiplayer</AssemblyName>
+    <RootNamespace>WolMultiplayer</RootNamespace>
+    <Nullable>enable</Nullable>
+    <Version>1.1.0</Version>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <!-- Where the game is installed. Defaults to the standard Steam location per OS. -->
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == '' And '$(OS)' == 'Windows_NT'">C:\Program Files (x86)\Steam\steamapps\common\Wizard of Legend</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.steam/steam/steamapps/common/Wizard of Legend</GameDir>
+    <!-- The game's managed assemblies (Assembly-CSharp, Unity, Rewired) and BepInEx's core.
+         Override GameManagedDir for a macOS .app layout. -->
+    <GameManagedDir Condition="'$(GameManagedDir)' == ''">$(GameDir)\WizardOfLegend_Data\Managed</GameManagedDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(GameDir)\BepInEx\core</BepInExCoreDir>
+    <!-- Debug builds copy the mod into the game's BepInEx/plugins (and any ExtraDeployDirs). -->
+    <DeployOnBuild Condition="'$(DeployOnBuild)' == '' And '$(Configuration)' == 'Debug'">true</DeployOnBuild>
+  </PropertyGroup>
+
+  <!-- Fail early with a useful message instead of dozens of missing-reference errors. -->
+  <Target Name="CheckGameDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(GameManagedDir)\Assembly-CSharp.dll')"
+           Text="Wizard of Legend's game assemblies were not found in '$(GameManagedDir)'. Set GameDir in local.props (copy local.props.example) or pass -p:GameDir=&quot;&lt;path to your Wizard of Legend folder&gt;&quot;. See BUILDING.md." />
+    <Error Condition="!Exists('$(BepInExCoreDir)\BepInEx.dll')"
+           Text="BepInEx was not found in '$(BepInExCoreDir)'. Install BepInEx 5.4.x into the game folder first (see README.md), or set BepInExCoreDir. See BUILDING.md." />
+  </Target>
+
+  <!-- Debug = daily dev build: deploy the mod + its bundled dependencies + HUD icons to every
+       configured game folder that has BepInEx installed. Release builds (what gets published;
+       no AutoTest code) never deploy - ship them explicitly. -->
+  <ItemGroup>
+    <DeployRoot Include="$(GameDir)" />
+    <DeployRoot Include="$(ExtraDeployDirs)" Condition="'$(ExtraDeployDirs)' != ''" />
+    <!-- LiteNetLib 0.9.5.2 (last net35 build) and our System.Runtime.Serialization net35 stub
+         (LiteNetLib's NetManager ctor JITs NetSerializer reflection over
+         IgnoreDataMemberAttribute, which the game's Mono lacks). -->
+    <DeployDependency Include="$(MSBuildProjectDirectory)\lib\LiteNetLib.dll" />
+    <DeployDependency Include="$(MSBuildProjectDirectory)\lib\System.Runtime.Serialization.dll" />
+    <DeployIcon Include="$(MSBuildProjectDirectory)\wifi_*.png" />
+  </ItemGroup>
+
+  <Target Name="CopyToPlugins" AfterTargets="Build" Condition="'$(DeployOnBuild)' == 'true'">
+    <Copy SourceFiles="$(TargetPath);@(DeployDependency)"
+          DestinationFolder="%(DeployRoot.Identity)\BepInEx\plugins\"
+          Condition="Exists('%(DeployRoot.Identity)\BepInEx')" />
+    <Copy SourceFiles="@(DeployIcon)"
+          DestinationFolder="%(DeployRoot.Identity)\BepInEx\plugins\WolHud\"
+          Condition="Exists('%(DeployRoot.Identity)\BepInEx')" />
+  </Target>
+
+  <ItemGroup>
+    <!-- BepInEx core -->
+    <Reference Include="BepInEx">
+      <HintPath>$(BepInExCoreDir)\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(BepInExCoreDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Rewired input system -->
+    <Reference Include="Rewired_Core">
+      <HintPath>$(GameManagedDir)\Rewired_Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Unity -->
+    <Reference Include="UnityEngine">
+      <HintPath>$(GameManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(GameManagedDir)\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Game assembly (never committed - comes from your own install) -->
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(GameManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Reliable-UDP transport (LiteNetLib 0.9.5.2, the last net35-targeting build;
+         mscorlib 2.0 ref → loads on the game's .NET 3.5 Mono). Bundled, MIT-licensed. -->
+    <Reference Include="LiteNetLib">
+      <HintPath>$(MSBuildProjectDirectory)\lib\LiteNetLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- lib/ is a dependency vault (bundled DLLs + the SrsStub project). Its C#
+       sources must never leak into THIS assembly's default compile globbing
+       (doing so compiled the stub's generated AssemblyInfo too: duplicate
+       attributes -> CS0579). -->
+  <ItemGroup>
+    <Compile Remove="lib\**" />
+    <None Remove="lib\**" />
+  </ItemGroup>
+
+</Project>

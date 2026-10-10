@@ -14,6 +14,8 @@ lets friends join over the internet or your local network, each on their own com
 - **Join mid-game** - friends can join (or rejoin after a disconnect) while a session is running.
 - **Connection display** - your ping and signal strength are shown in the top-right corner.
 
+What's new in each version: see the [changelog](CHANGELOG.md).
+
 ## Before you start
 
 - **Every player needs their own copy of Wizard of Legend** and must install this mod.

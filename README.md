@@ -2,7 +2,7 @@
 
 **Experimental, unfinished two-player co-op for Wizard of Legend. Issues and pull requests are welcome.**
 
-**Wizard of Legend Duo is my independently maintained and developed project — SniffRx — based on [SlightlyEpic's MIT-licensed multiplayer mod](https://github.com/slightlyepic/wizard-of-legend-multiplayer-mod).** I am taking Duo in its own direction, with Steam Relay, paired input devices and host-authoritative session state.
+**Wizard of Legend Duo is an independent project developed and maintained by [SniffRx](https://github.com/SniffRx), based on [SlightlyEpic's MIT-licensed multiplayer mod](https://github.com/slightlyepic/wizard-of-legend-multiplayer-mod).** I am taking Duo in its own direction, with Steam Relay, paired input devices and host-authoritative session state.
 
 The GitHub fork relationship is retained to make the project's origins and development history clear. SlightlyEpic is credited for the original foundation; the original copyright notice and MIT license are preserved alongside the Duo additions in [LICENSE](LICENSE).
 

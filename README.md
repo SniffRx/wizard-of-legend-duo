@@ -2,7 +2,11 @@
 
 **Experimental, unfinished two-player co-op for Wizard of Legend. Issues and pull requests are welcome.**
 
-A community fork of [SlightlyEpic's multiplayer mod](https://github.com/slightlyepic/wizard-of-legend-multiplayer-mod), extended with Steam Relay, paired input devices and host-authoritative session state. Developed with help from [Co-op Anything](https://github.com/cranebeaker/coop-anything) and Codex. The original authors' MIT license and attribution are preserved.
+**Wizard of Legend Duo is my independently maintained and developed project — SniffRx — based on [SlightlyEpic's MIT-licensed multiplayer mod](https://github.com/slightlyepic/wizard-of-legend-multiplayer-mod).** I am taking Duo in its own direction, with Steam Relay, paired input devices and host-authoritative session state.
+
+The GitHub fork relationship is retained to make the project's origins and development history clear. SlightlyEpic is credited for the original foundation; the original copyright notice and MIT license are preserved alongside the Duo additions in [LICENSE](LICENSE).
+
+Developed with help from [Co-op Anything](https://github.com/cranebeaker/coop-anything) and Codex. Issues, pull requests, testing and documentation contributions are welcome.
 
 I am sharing this work before it is finished because it may already help someone, and because we can improve it together. Bug reports, Linux testing, documentation and small fixes are all useful contributions. You do not need to be a programmer to help.
 

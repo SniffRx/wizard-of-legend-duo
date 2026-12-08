@@ -10,7 +10,7 @@
     <AssemblyName>WolMultiplayer</AssemblyName>
     <RootNamespace>WolMultiplayer</RootNamespace>
     <Nullable>enable</Nullable>
-    <Version>1.1.0</Version>
+    <Version>1.3.6</Version>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
 
@@ -38,6 +38,15 @@
        configured game folder that has BepInEx installed. Release builds (what gets published;
        no AutoTest code) never deploy - ship them explicitly. -->
   <ItemGroup>
+    <Compile Include="..\Shared\BridgeWire.cs" Link="Bridge\BridgeWire.cs" />
+    <Compile Include="..\Shared\DuoButtons.cs" Link="Input\DuoButtons.cs" />
+    <Compile Include="..\Shared\GameplayActions.cs" Link="Network\GameplayActions.cs" />
+    <Compile Include="..\Shared\WorldEpoch.cs" Link="Network\WorldEpoch.cs" />
+    <Compile Include="..\Shared\PredictionHistory.cs" Link="Network\PredictionHistory.cs" />
+    <Compile Include="..\Shared\ReconciliationSmoother.cs" Link="Network\ReconciliationSmoother.cs" />
+    <Compile Include="..\Shared\SnapshotGate.cs" Link="Network\SnapshotGate.cs" />
+    <Compile Include="..\Shared\SnapshotMotion.cs" Link="Network\SnapshotMotion.cs" />
+    <Compile Include="..\Shared\PacketIO.cs" Link="Network\PacketIO.cs" />
     <DeployRoot Include="$(GameDir)" />
     <DeployRoot Include="$(ExtraDeployDirs)" Condition="'$(ExtraDeployDirs)' != ''" />
     <!-- LiteNetLib 0.9.5.2 (last net35 build) and our System.Runtime.Serialization net35 stub
@@ -87,6 +96,10 @@
     <!-- Game assembly (never committed - comes from your own install) -->
     <Reference Include="Assembly-CSharp">
       <HintPath>$(GameManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp-firstpass">
+      <HintPath>$(GameManagedDir)\Assembly-CSharp-firstpass.dll</HintPath>
       <Private>false</Private>
     </Reference>
 

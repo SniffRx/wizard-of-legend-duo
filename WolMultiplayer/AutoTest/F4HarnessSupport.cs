@@ -238,7 +238,7 @@ namespace WolMultiplayer.AutoTest
             string mechanism;
             var tcp = transport as TcpTransport;
             if (tcp != null && TryAbortClientSocket(tcp)) mechanism = "tcp-rst(linger0-close)";
-            else mechanism = tcp != null ? "tcp-graceful-stop(RST failed)" : "udp-silent-stop";
+            else mechanism = transport is SteamTransport ? "steam-bridge-stop" : tcp != null ? "tcp-graceful-stop(RST failed)" : "udp-silent-stop";
             transport.Stop();
             Plugin.Log.LogInfo($"[AUTOTEST] hard drop executed: {mechanism}");
             return mechanism;

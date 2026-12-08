@@ -47,10 +47,11 @@ namespace WolMultiplayer
             var fsm = __instance.fsm;
             if (fsm != null)
             {
-                // AnyStateUpdate applies any queued transition; only tick the state
-                // itself when dead (cleanup). All other states are host-driven.
-                if (!fsm.AnyStateUpdate() && fsm.currentStateName == "Dead")
+                // Only the reliable host death enters gameplay FSMs on this puppet.
+                // Other queued AI transitions can require a target the client never owns.
+                if (fsm.currentStateName == "Dead" || (__instance is Boss && fsm.currentStateName == "Outro"))
                     fsm.currentState.Update();
+                else { fsm.queuedState = string.Empty; fsm.queuedAllowSelfTransition = false; }
                 __instance.currentStateName = fsm.currentStateName;
             }
             __instance.SetXScale();

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -8,9 +8,6 @@ using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
 using WolMultiplayer.Network;
-#if DEBUG
-using System.Runtime.InteropServices;
-#endif
 
 namespace WolMultiplayer
 {
@@ -20,82 +17,32 @@ namespace WolMultiplayer
         public static ManualLogSource Log = null!;
         internal static ConfigEntry<string> HostIP = null!;
         internal static ConfigEntry<bool> UseUdp = null!;
+        internal static ConfigEntry<string> Transport = null!;
+        internal static ConfigEntry<string> SteamLobby = null!;
         internal static ConfigEntry<int> MaxPlayers = null!;
         internal static ConfigEntry<float> InputSnapThresholdCfg = null!;
         internal static ConfigEntry<bool> FairnessInputDelay = null!
 ;
         // Clamped accessor so a hand-edited config can't wedge the session.
-        internal static int MaxPlayersValue => Mathf.Clamp(MaxPlayers?.Value ?? 4, 2, 4);
+        internal static int MaxPlayersValue => UsingSteam ? 2 : Mathf.Clamp(MaxPlayers?.Value ?? 2, 2, 4);
+        internal static bool UsingSteam => string.Equals(Transport?.Value, "Steam", StringComparison.OrdinalIgnoreCase);
 #if DEBUG
         // Agentic test driver (DEBUG-only — see AutoTest/AutoTestRunner.cs).
         internal static ConfigEntry<string> AutoTestScenario = null!;
         internal static ConfigEntry<string> AutoTestRole = null!;
         internal static ConfigEntry<int> AutoTestExpectedClients = null!;
+        internal static ConfigEntry<int> SteamLabPort = null!;
+        internal static ConfigEntry<int> SteamLabLag = null!, SteamLabLoss = null!;
+        internal static ConfigEntry<int> DebugProxyPort = null!;
         private WolMultiplayer.AutoTest.AutoTestRunner? _autoTest;
 #endif
-        // HUD panel position: absolute pixels from the top-right screen corner
-        // (X = gap to right edge, Y = gap to top edge). Tuned to sit below P2's
-        // healthbar, right edges aligned.
-        private const float HudOffsetX = 40f;
-        private const float HudOffsetY = 84f;
         private Harmony harmony = null!;
         private bool _wasGenerating = false;
         private bool _dropSkillPatched = false;
         private float _lastPingTime;
         private float _lastEnemySend;
         private readonly System.Collections.Generic.List<int> _enemyDeaths = new System.Collections.Generic.List<int>();
-        private static GUIStyle? _hudStyle;
-        private static Font? _hudFont;
-        // Signal-strength icons [0]=weak(red) [1]=medium(yellow) [2]=strong(green).
-        // Loaded from <plugin dir>/WolHud/wifi_{weak,medium,strong}.png; may be null
-        // (missing files) → the HUD falls back to a colored dot.
-        private static Texture2D?[]? _wifiIcons;
-        private static bool _iconsLoaded;
 
-        // WoL-flavored palette.
-        private static readonly Color HudFill   = new Color(0.10f, 0.09f, 0.16f, 0.88f);
-        private static readonly Color HudBorder = new Color(0.85f, 0.80f, 0.62f, 0.90f);
-        private static readonly Color HudText   = new Color(0.96f, 0.93f, 0.84f, 1f);
-        private static readonly Color Good = new Color(0.45f, 1f, 0.45f);
-        private static readonly Color Okay = new Color(1f, 0.85f, 0.30f);
-        private static readonly Color Bad  = new Color(1f, 0.45f, 0.45f);
-
-        private static void EnsureHudAssets()
-        {
-            if (_hudFont == null)
-            {
-                try { _hudFont = ChaosBundle.Get<Font>("Assets/Fonts/MunroSmall.ttf"); } catch { }
-            }
-            if (!_iconsLoaded)
-            {
-                _iconsLoaded = true;
-                _wifiIcons = new Texture2D?[3];
-                try
-                {
-                    string dir = Path.Combine(
-                        Path.GetDirectoryName(typeof(Plugin).Assembly.Location) ?? ".", "WolHud");
-                    _wifiIcons[0] = LoadPng(Path.Combine(dir, "wifi_weak.png"));
-                    _wifiIcons[1] = LoadPng(Path.Combine(dir, "wifi_medium.png"));
-                    _wifiIcons[2] = LoadPng(Path.Combine(dir, "wifi_strong.png"));
-                }
-                catch (System.Exception e) { Log.LogWarning($"[HUD] icon load failed: {e.Message}"); }
-            }
-        }
-
-        private static Texture2D? LoadPng(string path)
-        {
-            if (!File.Exists(path)) return null;
-            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            tex.LoadImage(File.ReadAllBytes(path));
-            tex.filterMode = FilterMode.Point;   // keep pixel art crisp
-            tex.wrapMode = TextureWrapMode.Clamp;
-            return tex;
-        }
-
-#if DEBUG
-        [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern bool SetWindowText(IntPtr hWnd, string text);
-        [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern IntPtr FindWindow(string cls, string title);
-#endif
 
         private void Awake()
         {
@@ -116,6 +63,8 @@ namespace WolMultiplayer
 
             HostIP = Config.Bind("Network", "HostIP", "127.0.0.1",
                 "Host IP address to connect to when joining an online game.");
+            Transport = Config.Bind("Network", "Transport", "Steam", "Steam = Steam Relay; Direct = existing UDP/TCP diagnostic transport.");
+            SteamLobby = Config.Bind("Network", "SteamLobby", "", "Steam lobby ID to join, supplied by your friend or invite.");
             // UDP validated live 2026-08-25 via AutoTest udp-validate (connect ~5.5s,
             // RTT ~25ms loopback, 30s clean soak) -> it is the DEFAULT transport now.
             // TCP remains selectable for fallback/diagnostics; both peers must match.
@@ -127,7 +76,7 @@ namespace WolMultiplayer
                 "How far your own wizard may predict (units) before snapping to the host position. Higher = smoother, less authoritative.");
             FairnessInputDelay = Config.Bind("Fairness", "InputDelayEqualization", false,
                 "EXPERIMENTAL: buffer remote inputs by the average RTT to equalize latency between players.");
-            MaxPlayers = Config.Bind("Network", "MaxPlayers", 4,
+            MaxPlayers = Config.Bind("Network", "MaxPlayers", 2,
                 new BepInEx.Configuration.ConfigDescription(
                     "Maximum number of players (host included). 2 = classic duo.",
                     new BepInEx.Configuration.AcceptableValueRange<int>(2, 4)));
@@ -158,21 +107,25 @@ namespace WolMultiplayer
                 "DEBUG BUILDS ONLY. This instance's role in the test scenario: host or client.");
             AutoTestExpectedClients = Config.Bind("AutoTest", "ExpectedClients", 2,
                 "DEBUG BUILDS ONLY. For connect-N scenarios: how many CLIENTS the host expects.");
+            SteamLabPort = Config.Bind("AutoTest", "SteamLabPort", 0, "DEBUG ONLY: native Steam loopback port, not relay. Zero disables.");
+            SteamLabLag = Config.Bind("AutoTest", "SteamLabLag", 0, "DEBUG ONLY: simulated one-way send latency in milliseconds.");
+            SteamLabLoss = Config.Bind("AutoTest", "SteamLabLoss", 0, "DEBUG ONLY: simulated send packet loss percent.");
+            DebugProxyPort = Config.Bind("AutoTest", "UdpProxyPort", 0, "DEBUG ONLY: external packet-chaos relay port.");
+            if (!string.IsNullOrEmpty(AutoTestScenario.Value))
+            {
+                Application.runInBackground = true;
+                string saves = Path.Combine(Paths.GameRootPath, "autotest-saves");
+                Directory.CreateDirectory(saves);
+                AccessTools.Field(typeof(GameDataManager), "basePathStr").SetValue(null, saves + Path.DirectorySeparatorChar);
+                Log.LogInfo("[AUTOTEST] Saves isolated in " + saves);
+            }
 #endif
             harmony = new Harmony(PluginInfo.GUID);
             harmony.PatchAll();
+            WolMultiplayer.Devices.AssignedInput.Initialize(Config);
             LevelGenerator.levelGeneratedEventHandlers += OnLevelGenerated;
 
-#if DEBUG
-            try
-            {
-                IntPtr hwnd = FindWindow("UnityWndClass", "Wizard of Legend");
-                if (hwnd == IntPtr.Zero) hwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
-                if (hwnd != IntPtr.Zero) { SetWindowText(hwnd, "Wizard of Legend [net]"); Log.LogInfo("[Dev] Window renamed."); }
-                else Log.LogWarning("[Dev] Window handle not found.");
-            }
-            catch (Exception e) { Log.LogWarning($"[Dev] Window rename failed: {e.Message}"); }
-#endif
+
 
             Log.LogInfo("WolMultiplayer loaded.");
 
@@ -298,6 +251,10 @@ namespace WolMultiplayer
                 });
             ApplyDeferredPatch("Store ownership routing",
                 () => {
+                    harmony.Patch(AccessTools.Method(typeof(SkillStoreItem), "Update"), prefix: new HarmonyMethod(typeof(ShopSync), "UpdatePrefix"));
+                    harmony.CreateReversePatcher(AccessTools.Method(typeof(StoreItem), "Start"), new HarmonyMethod(typeof(ShopSync), "RelicBaseStart")).Patch();
+                    harmony.Patch(AccessTools.Method(typeof(ItemStoreItem), "Start"), prefix: new HarmonyMethod(typeof(ShopSync), "RelicStartPrefix"));
+                    harmony.Patch(AccessTools.PropertyGetter(typeof(StoreItem), "Cost"), prefix: new HarmonyMethod(typeof(ShopSync), "CostPrefix"));
                     harmony.Patch(AccessTools.Method(typeof(StoreItem), "Update"),
                         prefix: new HarmonyMethod(typeof(NpcOwnershipPatch), "StoreUpdatePrefix"),
                         postfix: new HarmonyMethod(typeof(NpcOwnershipPatch), "StoreUpdatePostfix"));
@@ -345,12 +302,36 @@ namespace WolMultiplayer
                 () => harmony.Patch(
                     AccessTools.Method(typeof(SurvivalRoom), "CheckSpawners"),
                     postfix: new HarmonyMethod(typeof(SurvivalRoomSync), "CheckSpawnersPostfix")));
+            ApplyDeferredPatch("Authoritative player life and room barriers", () => {
+                harmony.Patch(AccessTools.Method(typeof(Health), "TakeDamage"), prefix: new HarmonyMethod(typeof(CombatSync), "DamagePrefix"));
+                harmony.Patch(AccessTools.Method(typeof(FSM), "ChangeState"), prefix: new HarmonyMethod(typeof(CombatSync), "StatePrefix"));
+                harmony.Patch(AccessTools.Method(typeof(Attack), "CheckCollision"), prefix: new HarmonyMethod(typeof(CombatSync), "SpikeCollisionPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(Ghost.MoveOnState), "OnEnter"), prefix: new HarmonyMethod(typeof(CombatSync), "GhostMoveOnPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(SoulPowerup), "OnTriggerStay2D"), prefix: new HarmonyMethod(typeof(CombatSync), "SoulPickupPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(TreasureChest), "Start"), prefix: new HarmonyMethod(typeof(WorldRewardSync), "ChestStartPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(Health), "TakeDamage"), prefix: new HarmonyMethod(typeof(WorldRewardSync), "ChestDamagePrefix"));
+                harmony.Patch(AccessTools.Method(typeof(LootManager), "DropLoot"), prefix: new HarmonyMethod(typeof(WorldRewardSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(ItemDrop), "OnInteract"), prefix: new HarmonyMethod(typeof(WorldRewardSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(ItemDrop), "OnTriggerStay2D"), prefix: new HarmonyMethod(typeof(WorldRewardSync), "ItemStayPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(BossRoomEventHandler), "OnTriggerEnter2D"), prefix: new HarmonyMethod(typeof(BossStageSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(BossRoomEventHandler), "Update"), prefix: new HarmonyMethod(typeof(BossStageSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(SurvivalRoom), "Update"), prefix: new HarmonyMethod(typeof(RoomStateSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(SurvivalRoom), "OnTriggerEnter2D"), prefix: new HarmonyMethod(typeof(RoomStateSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(SurvivalRoom), "Activate"), prefix: new HarmonyMethod(typeof(RoomStateSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(SurvivalRoom), "Disable"), prefix: new HarmonyMethod(typeof(RoomStateSync), "DisablePrefix"));
+                harmony.Patch(AccessTools.Method(typeof(FloorSpike), "Update"), prefix: new HarmonyMethod(typeof(RoomStateSync), "HostOnlyPrefix"));
+                harmony.Patch(AccessTools.Method(typeof(FloorSpike), "OnTriggerEnter2D"), prefix: new HarmonyMethod(typeof(RoomStateSync), "HostOnlyPrefix"));
+            });
             // ── F2: root duo-cap replacement (Player touches game-data statics
             //    → deferred like every patch above) ──
             ApplyDeferredPatch("UpdateActivePlayers generalization (root duo cap)",
                 () => harmony.Patch(
                     AccessTools.Method(typeof(Player), "UpdateActivePlayers"),
                     prefix: new HarmonyMethod(typeof(PlayerActiveSetPatch), "UpdateActivePlayersPrefix")));
+            ApplyDeferredPatch("Preserve shared wallets across player spawning",
+                () => harmony.Patch(AccessTools.Method(typeof(Player), "Start"),
+                    prefix: new HarmonyMethod(typeof(SessionEconomy), "PlayerStartPrefix"),
+                    postfix: new HarmonyMethod(typeof(SessionEconomy), "PlayerStartPostfix")));
             // ── F4: relay-load phase-2 NRE wedge guards (root-caused 2026-08-25;
             //    GameController touches game-data statics → deferred like every
             //    patch above). Full chain documented in LoadLevelSafetyPatch header.
@@ -426,9 +407,17 @@ namespace WolMultiplayer
 
         private void LateUpdate()
         {
+            NetManager.PollTransport();
+            SessionProgress.Tick();
+            SteamInvites.Tick();
+            WolMultiplayer.Devices.AssignedInput.Tick();
+            WolMultiplayer.UI.SessionPanel.Tick();
+            TitleScreenPatch.Tick();
+            WolMultiplayer.UI.DuoCursor.Tick();
 #if DEBUG
             if (_autoTest != null) _autoTest.Tick();
 #endif
+            PlayerStateSync.HostSend(); // Ack only input simulated during the preceding frame.
             InputCapture.FlushAndSend();
             NetManager.FlushRemoteInput();
             // Host: retry direct spawns for connected slots >= 2 (F2). Lives on
@@ -441,6 +430,7 @@ namespace WolMultiplayer
             // cable-pull/power-loss on its own). Runs before the ping so a dead
             // session tears down instead of probing it further. ────────────────
             NetManager.CheckLiveness();
+            WolMultiplayer.Devices.AssignedInput.EndFrame();
 
             // Latency probe: ping the peer twice a second (RTT shown in the HUD).
             if (NetManager.IsConnected && Time.unscaledTime - _lastPingTime >= 0.5f)
@@ -450,7 +440,9 @@ namespace WolMultiplayer
             }
 
             // ── Host: stream authoritative player state every frame ───────────
-            PlayerStateSync.HostSend();
+            BossStageSync.Tick();
+            WorldRewardSync.Tick();
+            RoomStateSync.Tick();
 
             // ── Host: stream enemy snapshots + death events at ~20Hz ──────────
             if (NetManager.IsHost && Time.unscaledTime - _lastEnemySend >= 0.05f)
@@ -466,7 +458,6 @@ namespace WolMultiplayer
             }
 
             // ── Both sides: loadout ownership sync (send own, reconcile remote) ─
-            PlayerConfigSync.Update();
 
             // ── Both roles: loot/economy RESULT events (F7). World pickups are
             // relayed h→c, owner-executed store/NPC flows flow back c→h, so the
@@ -481,14 +472,19 @@ namespace WolMultiplayer
                     PickupSyncPatch.ClientApply(lootEvent);
                 if (NetManager.DroppedUnexpectedly) PickupSyncPatch.Reset();
             }
+            PlayerConfigSync.Update();
+            ShopSync.Tick();
+            SessionEconomy.Tick();
 
             // ── Client: apply latest player state / pvp mode from host ────────
             if (NetManager.IsConnected && !NetManager.IsHost)
             {
                 if (NetManager.PendingPvpMode != null)
                     PvpModePatch.ClientApply(NetManager.ConsumePendingPvpMode());
-                if (NetManager.PendingPlayerState != null)
+                if (NetManager.PendingPlayerState != null && NetManager.PendingSceneName == null
+                    && !LoadingScreen.loading)
                     PlayerStateSync.ClientApply(NetManager.ConsumePendingPlayerState());
+                PlayerStateSync.ClientTick();
 
                 byte[]? drop;
                 while ((drop = NetManager.DequeuePvpSkillDrop()) != null)
@@ -631,7 +627,7 @@ namespace WolMultiplayer
             // ── Client: load scene relayed from host ──────────────────────────
             // Gated by ClientRelayLoad so ClientLoadGatePatch lets this (and only
             // this) client scene load through — client-initiated loads are suppressed.
-            if (!NetManager.IsHost && NetManager.PendingSceneName != null)
+            if (!NetManager.IsHost && NetManager.PendingSceneName != null && SessionProgress.Ready)
             {
                 string scene = NetManager.PendingSceneName;
                 NetManager.ConsumePendingScene();
@@ -647,89 +643,28 @@ namespace WolMultiplayer
         // Top-right corner, only while a session is active.
         private void OnGUI()
         {
-            var state = NetManager.State;
-            if (state == ConnectionState.Idle) return;
-
-            EnsureHudAssets();
-            if (_hudStyle == null)
-                _hudStyle = new GUIStyle
-                {
-                    fontSize = 16,
-                    alignment = TextAnchor.MiddleLeft,
-                };
-            _hudStyle.font = _hudFont; // null → Unity default; MunroSmall when loaded
-            _hudStyle.normal.textColor = HudText;
-
-            // Text + signal tier (-1 = no signal yet: hosting/connecting/pre-pong).
-            string text;
-            int tier;
-            if (state == ConnectionState.Connected)
-            {
-                string role = NetManager.IsHost ? "HOST" : "CLIENT";
-                int rtt = NetManager.LastRttMs;
-                tier = rtt < 0 ? -1 : rtt < 60 ? 2 : rtt < 130 ? 1 : 0;
-                text = rtt < 0 ? $"{role}   --" : $"{role}   {rtt}ms";
-            }
-            // ASCII only: the HUD font has no em-dash/ellipsis glyphs (and these
-            // strings were previously double-encoded into "a-circumflex..." junk).
-            else { text = state == ConnectionState.Hosting ? "HOSTING..." : "CONNECTING..."; tier = -1; }
-
-            var content = new GUIContent(text);
-            Vector2 ts = _hudStyle.CalcSize(content);
-
-            const float padX = 10f, padY = 6f, icon = 16f, gap = 8f, border = 2f;
-            float innerH = Mathf.Max(icon, ts.y);
-            float w = padX * 2 + icon + gap + ts.x;
-            float h = padY * 2 + innerH;
-            float x = Mathf.Round(Screen.width - w - HudOffsetX);
-            float y = Mathf.Round(HudOffsetY);
-
-            // Panel: cream border + dark indigo fill.
-            Fill(new Rect(x - border, y - border, w + border * 2, h + border * 2), HudBorder);
-            Fill(new Rect(x, y, w, h), HudFill);
-
-            // Signal icon (or colored dot fallback), vertically centered.
-            float iconY = y + (h - icon) * 0.5f;
-            var iconRect = new Rect(x + padX, iconY, icon, icon);
-            Texture2D? tex = (tier >= 0 && _wifiIcons != null) ? _wifiIcons[tier] : null;
-            if (tex != null)
-            {
-                var prev = GUI.color; GUI.color = Color.white;
-                GUI.DrawTexture(iconRect, tex, ScaleMode.ScaleToFit, true);
-                GUI.color = prev;
-            }
-            else
-            {
-                Color dot = tier == 2 ? Good : tier == 1 ? Okay : tier == 0 ? Bad
-                          : new Color(0.6f, 0.8f, 1f); // no-signal states
-                float d = 10f;
-                Fill(new Rect(iconRect.x + (icon - d) * 0.5f, iconRect.y + (icon - d) * 0.5f, d, d), dot);
-            }
-
-            GUI.Label(new Rect(x + padX + icon + gap, y, ts.x + 4f, h), content, _hudStyle);
-        }
-
-        private static void Fill(Rect r, Color c)
-        {
-            var prev = GUI.color;
-            GUI.color = c;
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
-            GUI.color = prev;
+            WolMultiplayer.Devices.AssignedInput.Draw();
+            if (WolMultiplayer.Devices.AssignedInput.PanelOpen) return;
+            if (TitleScreenPatch.Draw()) return;
+            WolMultiplayer.UI.SessionPanel.Draw();
         }
 
         private void OnDestroy()
         {
+            WolMultiplayer.Devices.AssignedInput.Shutdown();
+            SteamInvites.Shutdown();
             NetManager.OrderlyExit(); // announce deliberate quit BEFORE teardown (teardown grace)
             NetManager.Disconnect();
             harmony.UnpatchSelf();
         }
+        private void OnApplicationFocus(bool focused) { WolMultiplayer.Devices.AssignedInput.Focus(focused); }
     }
 
     internal static class PluginInfo
     {
         public const string GUID = "dev.wol.multiplayer";
         public const string Name = "Wol Multiplayer";
-        public const string Version = "1.1.0";
+        public const string Version = "1.3.6";
     }
 }
 

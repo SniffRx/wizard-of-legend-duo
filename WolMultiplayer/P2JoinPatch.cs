@@ -18,6 +18,30 @@ namespace WolMultiplayer
     {
         static bool Prefix(PlayerCharacterSelectUI __instance)
         {
+            bool online = NetManager.State != ConnectionState.Idle;
+            if (online && !NetManager.IsHost)
+            {
+                // Guests receive both wizard objects from the host stream.
+                if (__instance.activated) __instance.Disable(false);
+                return false;
+            }
+            bool remotePanel = online && __instance.playerID > 0;
+            if (remotePanel && (!NetManager.IsConnected || !NetManager.IsSlotConnected(__instance.playerID))) return false;
+            // Assigned devices are logical pairs; a second physical keyboard is not a Rewired controller.
+            if (Devices.AssignedInput.Handles(__instance.playerID)
+                && (NetManager.State == ConnectionState.Idle || __instance.playerID == 0))
+            {
+                if (!__instance.activated || LoadingScreen.loading || Devices.AssignedInput.PanelOpen) return false;
+                int slot = __instance.playerID;
+                // The native join prompt advertises Space, mapped to Skill1 in Duo.
+                if (!Devices.AssignedInput.Button(slot, "Confirm").Down && !Devices.AssignedInput.Button(slot, "Skill1").Down) return false;
+                var dev = new ChaosInputDevice(ReInput.players.GetPlayer(slot)); dev.playerID = slot;
+                if (ReInput.controllers.Keyboard != null) dev.SetPrimaryController(ReInput.controllers.Keyboard);
+                AccessTools.Field(typeof(PlayerCharacterSelectUI), "playerInputDev").SetValue(__instance, dev);
+                __instance.SpawnPlayer(); __instance.Disable(false);
+                Plugin.Log.LogInfo("[Input] Joined assigned local wizard slot=" + slot + " host=" + NetManager.IsHost);
+                return false;
+            }
             // Host only: spawn joiners whenever the panel is up, P1 has joined,
             // and they haven't. Not gated on JoinRequested — PvP's ResetStage
             // destroys players and clears p2Joined between rounds, so everyone
@@ -74,7 +98,9 @@ namespace WolMultiplayer
             //    GameObject, killing Unity Update callbacks after slot 1).
 
             // Skip the panel's normal Update body only on frames we acted.
-            return !didSpawn;
+            // A host's local buttons must never claim a network-owned join panel,
+            // including while it waits for P1 to join or for a peer to reconnect.
+            return !remotePanel && !didSpawn;
         }
 
         // Slots 2..N direct-spawn retry loop — HOST ONLY, called once per frame

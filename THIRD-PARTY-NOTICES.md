@@ -32,6 +32,27 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Steamworks.NET 2025.165.0
+
+The separate Windows x64 bridge uses the paired managed wrapper and Steam API
+redistributable from https://github.com/rlabrecque/Steamworks.NET/releases/tag/2025.165.0.
+Steamworks.NET is MIT licensed; its complete notice is in
+`WolSteamBridge/lib/LICENSE.txt`, also copied to `WolDuo/Steamworks.NET-LICENSE.txt`
+in the package. Source archive and binary hashes are in `WolSteamBridge/lib/README.md`.
+This SDK never replaces the game's original native Steam DLL.
+
+## Packaged loader and runtime
+
+The standalone Duo ZIP includes BepInEx 5.4.23.2 from
+https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.2
+(archive SHA-256 `F752CE4E838F4C305B9DA1404B6745F2CFF23B8BFD494F79F0C84D0A01F59B46`).
+Its MIT license is included as `licenses/BepInEx-LICENSE.txt`.
+An existing BepInEx 5 core is preserved by the installer.
+
+The bridge is published with the Microsoft .NET 8 Windows x64 runtime.
+The .NET license is included as `licenses/dotnet-LICENSE.txt`; source and notices
+are available at https://github.com/dotnet/runtime.
+
 ## Not redistributed
 
 The following are referenced at build time from **your own installation** and are never
@@ -40,7 +61,6 @@ included in this repository or in releases:
 - *Wizard of Legend* game assemblies (`Assembly-CSharp.dll`, Unity, Rewired) - owned by their
   respective copyright holders. This project is an unofficial fan mod and is not affiliated with
   or endorsed by the developers or publishers of Wizard of Legend.
-- BepInEx and HarmonyX - installed separately by players (see README).
 
 `WolMultiplayer/lib/System.Runtime.Serialization.dll` is a minimal stub built from this
 repository's own source (`WolMultiplayer/lib/SrsStub/`, MIT); it exists only to satisfy a

@@ -37,13 +37,20 @@ namespace WolMultiplayer
             var scripts = GameController.playerScripts;
             if (scripts == null) return;
 
-            // Boss rooms: leave vanilla framing.
-            if (GameController.bosses != null && GameController.bosses.Count > 0) return;
-
             int localId = NetManager.OwnSlot >= 0 ? NetManager.OwnSlot : (NetManager.IsHost ? 0 : 1);
             var local = localId >= 0 && localId < scripts.Length ? scripts[localId] : null;
             if (local == null) return;
+            if (local.IsDead && !CameraFocus.IsVersus())
+            {
+                var ghost = CombatSync.GhostFor(local);
+                if (ghost != null) { var offset = PlayerStateSync.CameraOffset; __result = new Vector3(ghost.transform.position.x + offset.x, ghost.transform.position.y + offset.y, __result.z); return; }
+                foreach (var other in scripts)
+                    if (other != null && !other.IsDead) { __result = new Vector3(other.transform.position.x, other.transform.position.y, __result.z); return; }
+                return; // All dead: retain the native summary camera.
+            }
+            if (GameController.bosses != null && GameController.bosses.Count > 0) return;
             Vector3 localPos = local.transform.position;
+            if (!NetManager.IsHost) { var offset = PlayerStateSync.CameraOffset; localPos.x += offset.x; localPos.y += offset.y; }
             localPos.z = __result.z;
 
             if (CameraFocus.IsVersus())

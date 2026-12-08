@@ -18,11 +18,9 @@ namespace WolMultiplayer
     //    flow through the ownership sync channels (PlayerConfigSync et al).
     //
     // F7 ADDITIONS — NPC economy sync:
-    //  - STORES are owner-executed like NPC flows: StoreItem.Update raises
-    //    LocalNpcScope on the client so its OWN Interact edges reach the vanilla
-    //    shopper poll, and StoreItem.Buy is gated to the buyer's owning
-    //    instance (owner-of-interaction wins; the other instance can never
-    //    double-execute). The successful purchase is relayed as OBSERVED WALLET
+    //  - STORES execute on the host for every buyer. Clients can render shopper
+    //    prompts, but their Buy calls are suppressed. Relayed guest Interact
+    //    reaches the host's shopper poll. Purchases relay OBSERVED WALLET
     //    DELTAS + grant descriptor (PickupSyncPatch.KindStoreBuy) — immune to
     //    sale-price RNG divergence between instances — and the receiver replays
     //    wallet/grant mutations and consumes its mirrored store object.
@@ -43,10 +41,14 @@ namespace WolMultiplayer
         // the client they stay relay-only, so world interactables can never
         // double-execute.
         internal static bool LocalNpcScope;
+        internal static bool NpcScope;
+        internal static bool SkillStoreScope;
 
         internal static bool UpdatePrefix(Npc __instance)
         {
             if (!NetManager.IsConnected) return true;
+            NpcScope = true;
+            LocalNpcScope = !NetManager.IsHost;
             var p = __instance.player;
             if (p == null) return true;
 
@@ -65,6 +67,7 @@ namespace WolMultiplayer
         internal static void UpdatePostfix()
         {
             LocalNpcScope = false;
+            NpcScope = false;
         }
 
         // ── Store ownership routing (F7) ─────────────────────────────────────
@@ -86,6 +89,8 @@ namespace WolMultiplayer
 
         internal static bool StoreUpdatePrefix(StoreItem __instance)
         {
+            if (!ShopSync.UpdatePrefix(__instance)) return false;
+            SkillStoreScope = NetManager.IsConnected && ShopSync.Supports(__instance);
             if (!NetManager.IsConnected || NetManager.IsHost) return true;
             LocalNpcScope = true;
             PickupSyncPatch.CoverageHit("F7.store.scope-open");
@@ -115,18 +120,19 @@ namespace WolMultiplayer
 
         internal static void StoreUpdatePostfix(StoreItem __instance)
         {
+            SkillStoreScope = false;
             if (!NetManager.IsHost) LocalNpcScope = false;
         }
 
-        // Only the buyer's OWNING instance may execute a purchase (host owns
-        // slot 0; each client owns its Welcome-granted slot). __0 positional
-        // binding — override parameter names differ from the base's.
-        internal static bool StoreBuyPrefix(StoreItem __instance, Player __0)
+        // Host executes purchases; clients request a managed stock ID for their own slot.
+        internal static bool StoreBuyPrefix(StoreItem __instance, Player __0, out bool __state)
         {
+            __state = false;
             if (_buyDepth == 0 && NetManager.IsConnected)
             {
                 if (!OwnsPlayer(__0))
                 {
+                      if (ShopSync.Supports(__instance)) ShopSync.Request(__instance, __0);
                     Plugin.Log.LogInfo($"[Store] Buy suppressed for P{__0?.playerID} — owned by the peer instance");
                     return false;
                 }
@@ -134,15 +140,16 @@ namespace WolMultiplayer
                 _prePlatBalance = Player.platWallet != null ? Player.platWallet.balance : 0;
                 PickupSyncPatch.CoverageHit("F7.store.buy-owned");
             }
-            if (NetManager.IsConnected) _buyDepth++;
+            if (NetManager.IsConnected) { _buyDepth++; __state = true; }
             return true;
         }
 
-        internal static void StoreBuyPostfix(StoreItem __instance, Player __0, bool __result)
+        internal static void StoreBuyPostfix(StoreItem __instance, Player __0, bool __result, bool __state)
         {
-            if (!NetManager.IsConnected) return;
+            if (!__state) return;
             _buyDepth--;
-            if (_buyDepth > 0 || !__result || __0 == null || !OwnsPlayer(__0)) return;
+            if (!NetManager.IsConnected || _buyDepth > 0 || !__result || __0 == null || !OwnsPlayer(__0)) return;
+            ShopSync.Bought(__instance);
 
             int goldOut = _preGoldBalance - (Player.goldWallet != null ? Player.goldWallet.balance : 0);
             int platOut = _prePlatBalance - (Player.platWallet != null ? Player.platWallet.balance : 0);
@@ -157,14 +164,14 @@ namespace WolMultiplayer
             }
             else if (skillStore != null)
             {
-                // Skill grants ride PlayerConfigSync's loadout snapshot diff on
-                // both directions; we still relay the wallet impact.
-                grant = PickupSyncPatch.GrantSkill;
+                  // Host loadout snapshots carry all six slots and stock;
+                  // the purchase event carries the observed wallet impact.
+                grant = skillStore.usePlatinumCost ? PickupSyncPatch.GrantSkillUnlock : PickupSyncPatch.GrantSkill;
                 grantId = skillStore.skillID ?? string.Empty;
             }
             else if (itemStore != null)
             {
-                grant = PickupSyncPatch.GrantItem;
+                grant = itemStore.usePlatinumCost && !itemStore.cursedOnly ? PickupSyncPatch.GrantRelicUnlock : PickupSyncPatch.GrantItem;
                 grantId = itemStore.ID ?? string.Empty;
             }
             else
@@ -182,6 +189,7 @@ namespace WolMultiplayer
                 w.Write(platOut);
                 w.Write(grant);
                 w.Write(grantId ?? string.Empty);
+                if (grant == PickupSyncPatch.GrantSkillUnlock) w.Write(skillStore!.signatureOnly);
             });
         }
 
@@ -196,8 +204,12 @@ namespace WolMultiplayer
             byte grant = r.ReadByte();
             string grantId = r.ReadString();
 
-            if (goldOut > 0 && Player.goldWallet != null) Player.goldWallet.Withdraw(goldOut);
-            if (platOut > 0 && Player.platWallet != null) Player.platWallet.Withdraw(platOut);
+            // The grant is replayed here; host WalletState already includes its cost.
+            if (NetManager.IsHost)
+            {
+                if (goldOut > 0 && Player.goldWallet != null) Player.goldWallet.Withdraw(goldOut);
+                if (platOut > 0 && Player.platWallet != null) Player.platWallet.Withdraw(platOut);
+            }
 
             switch (grant)
             {
@@ -208,11 +220,39 @@ namespace WolMultiplayer
                 case PickupSyncPatch.GrantSkill:
                     Plugin.Log.LogInfo($"[Store] Skill grant '{grantId}' left to PlayerConfigSync reconciliation");
                     break;
+                case PickupSyncPatch.GrantRelicUnlock:
+                    if (LootManager.completeItemDict.ContainsKey(grantId))
+                    {
+                        Item.IsUnlocked(grantId, true);
+                        GameController.unlockNotifier.Notify(grantId, UnlockNotifier.NoticeType.Relic);
+                        var category = LootManager.completeItemDict[grantId].category;
+                        if (!Player.newItems[category].Contains(grantId)) Player.newItems[category].Add(grantId);
+                        Plugin.Log.LogInfo("[Store] Unlocked host relic '" + grantId + "' for session selection");
+                    }
+                    break;
+                case PickupSyncPatch.GrantSkillUnlock:
+                    bool signature = r.ReadBoolean();
+                    if (player != null && player.skillsDict.ContainsKey(grantId))
+                    {
+                        var skill = player.skillsDict[grantId];
+                        GameData.StoredSkillData stored;
+                        if (!GameDataManager.gameData.skillDataDictionary.TryGetValue(grantId, out stored))
+                        { stored = new GameData.StoredSkillData(); GameDataManager.gameData.skillDataDictionary.Add(grantId, stored); }
+                        stored.isUnlocked = true;
+                        if (signature) stored.signatureUnlocked = true;
+                        GameDataManager.gameData.PullSkillData();
+                        GameController.unlockNotifier.Notify(grantId, signature ? UnlockNotifier.NoticeType.Signature : UnlockNotifier.NoticeType.Spell);
+                        var type = skill.isBasic ? SpellBookUI.SkillEquipType.Basic : skill.isDash ? SpellBookUI.SkillEquipType.Dash
+                            : signature ? SpellBookUI.SkillEquipType.Signature : SpellBookUI.SkillEquipType.Optional;
+                        Player.NewSpellManager.Add(grantId, skill.element, true, signature, type, player);
+                        Plugin.Log.LogInfo("[Store] Unlocked host arcana '" + grantId + "' in session spellbook");
+                    }
+                    break;
                 case PickupSyncPatch.GrantHealAll:
                     HealAllPlayers();
                     break;
             }
-            ConsumeNearestStoreMirror(player, grantId);
+            // Managed stock is consumed by exact ShopSync identity, never a nearest-ID heuristic.
             PickupSyncPatch.CoverageHit("F7.store.buy-apply");
             Plugin.Log.LogInfo($"[Loot] Applied store buy for P{slot} (gold -{goldOut}, plat -{platOut}, grant={grant} '{grantId}')");
         }
@@ -232,31 +272,6 @@ namespace WolMultiplayer
                 if (p.health.CurrentHealthValue <= 0) continue;
                 p.health.RestoreHealth(50);
                 Plugin.Log.LogInfo($"[Store] HealAll replay: P{p.playerID} hp={p.health.CurrentHealthValue}");
-            }
-        }
-
-        // The buying instance destroyed its store object inside Buy(); the
-        // receiver destroys ITS mirror copy — same id preferred, else nearest
-        // to the buyer within a small radius (ids can diverge because each
-        // instance rolls its own store stock).
-        private static void ConsumeNearestStoreMirror(Player player, string grantId)
-        {
-            Vector2 origin = player != null ? (Vector2)player.transform.position : Vector2.zero;
-            ItemStoreItem best = null;
-            float bestDist = float.MaxValue;
-            foreach (var s in Object.FindObjectsOfType<ItemStoreItem>())
-            {
-                if (s == null || s.gameObject == null) continue;
-                float d = ((Vector2)s.transform.position - origin).sqrMagnitude;
-                bool idMatch = s.ID == grantId && !string.IsNullOrEmpty(grantId);
-                if (!idMatch && d > 16f) continue; // outside fallback radius
-                if (idMatch) d -= 1000f;           // strong preference for id match
-                if (d < bestDist) { bestDist = d; best = s; }
-            }
-            if (best != null)
-            {
-                Object.Destroy(best.gameObject);
-                Plugin.Log.LogInfo($"[Store] Consumed mirrored store item near P{player?.playerID} (id match: {best.ID == grantId})");
             }
         }
 
@@ -325,6 +340,7 @@ namespace WolMultiplayer
         // credit the plat, then drain ALL gold exactly like TradeGold does.
         internal static void ApplyBankerTrade(int platGained)
         {
+            if (NetManager.IsConnected && !NetManager.IsHost) { PickupSyncPatch.CoverageHit("F7.npc.banker-apply"); return; }
             if (platGained > 0)
             {
                 if (Player.platWallet != null)

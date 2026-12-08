@@ -35,10 +35,14 @@ namespace WolMultiplayer.Network
         {
             public Vector2 Prev, Cur;
             public float PrevTime, CurTime;
+            public float PrevServerTime, CurServerTime;
             public byte Facing;
             public int Hp;
             public string? State;
             public bool HasPrev;
+            public int Animation;
+            public float AnimationTime, AnimationSpeed;
+            public bool Visible;
         }
         private static readonly Dictionary<int, Buf> _buf = new Dictionary<int, Buf>();
         private const float SendInterval = 0.05f;   // 20 Hz host send
@@ -47,9 +51,13 @@ namespace WolMultiplayer.Network
         private const string DeadStateName = "Dead";
 
         private static float _lastDiag;
+        private static uint _serial, _lastSerial;
+        private static float _lastServerTime;
 
         public static void ResetLevel()
         {
+            _lastSerial = 0;
+            _lastServerTime = 0;
             _byId.Clear();
             _buf.Clear();
             _nextId = 0;
@@ -140,6 +148,9 @@ namespace WolMultiplayer.Network
             using (var ms = new MemoryStream())
             using (var w = new BinaryWriter(ms))
             {
+                w.Write(++_serial);
+                w.Write(Time.unscaledTime);
+                PacketIO.Text(w, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
                 long countPos = ms.Position;
                 w.Write((ushort)0);
                 ushort n = 0;
@@ -157,6 +168,9 @@ namespace WolMultiplayer.Network
                     w.Write((byte)e.facingDirection);
                     w.Write(hp);
                     w.Write(e.fsm != null ? e.fsm.currentStateName : string.Empty);
+                    var animation = e.anim.GetCurrentAnimatorStateInfo(0);
+                    w.Write(animation.fullPathHash); w.Write(animation.normalizedTime); w.Write(e.anim.speed);
+                    w.Write(e.spriteRenderer != null && e.spriteRenderer.enabled);
                     n++;
                 }
                 MaybeDiag(true, n);
@@ -185,30 +199,47 @@ namespace WolMultiplayer.Network
             using (var ms = new MemoryStream(data))
             using (var r = new BinaryReader(ms))
             {
+                uint serial = r.ReadUInt32();
+                float serverTime = r.ReadSingle();
+                string scene = PacketIO.Text(r);
+                if (scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene().name || serial <= _lastSerial) return;
+                if (float.IsNaN(serverTime) || float.IsInfinity(serverTime) || serverTime < _lastServerTime) throw new InvalidDataException("Invalid enemy simulation timestamp");
+                _lastServerTime = serverTime;
+                _lastSerial = serial;
                 int count = r.ReadUInt16();
+                if (count > 2048) throw new InvalidDataException("Invalid enemy count");
                 float now = Time.unscaledTime;
                 for (int i = 0; i < count; i++)
                 {
                     int id = r.ReadUInt16();
                     var p = new Vector2(r.ReadSingle(), r.ReadSingle());
+                    if (float.IsNaN(p.x) || float.IsNaN(p.y) || float.IsInfinity(p.x) || float.IsInfinity(p.y) || Mathf.Abs(p.x) > 100000 || Mathf.Abs(p.y) > 100000) throw new InvalidDataException("Invalid enemy position");
                     byte facing = r.ReadByte();
                     int hp = r.ReadInt16();
                     string state = r.ReadString();
+                    int animation = r.ReadInt32(); float animationTime = r.ReadSingle(), animationSpeed = r.ReadSingle();
+                    bool visible = r.ReadBoolean();
+                    if (float.IsNaN(animationTime) || float.IsInfinity(animationTime) || float.IsNaN(animationSpeed)
+                        || float.IsInfinity(animationSpeed)) throw new InvalidDataException("Invalid enemy animation");
 
                     if (!_buf.TryGetValue(id, out var b))
                     {
-                        b = new Buf { Cur = p, CurTime = now };
+                        b = new Buf { Cur = p, CurTime = now, CurServerTime = serverTime };
                         _buf[id] = b;
                     }
-                    b.Prev = b.Cur;
-                    b.PrevTime = b.CurTime;
-                    b.HasPrev = true;
+                    if (now > b.CurTime)
+                    {
+                        b.Prev = b.Cur; b.PrevTime = b.CurTime; b.PrevServerTime = b.CurServerTime; b.HasPrev = true;
+                    }
                     b.Cur = p;
                     b.CurTime = now;
+                    b.CurServerTime = serverTime;
                     b.Facing = facing;
                     b.Hp = hp;
                     b.State = state;
+                    b.Animation = animation; b.AnimationTime = animationTime; b.AnimationSpeed = animationSpeed; b.Visible = visible;
                 }
+                PacketIO.End(r);
                 MaybeDiag(false, (ushort)count);
             }
         }
@@ -242,9 +273,10 @@ namespace WolMultiplayer.Network
                     {
                         // Snapshot is late — dead-reckon along the host's last known
                         // velocity (motion, not AI), capped so we never run away.
-                        Vector2 vel = (b.Cur - b.Prev) / dt;
                         float ahead = Mathf.Min((renderTime - b.CurTime), MaxExtrap);
-                        pos = b.Cur + vel * ahead;
+                        float x, y;
+                        SnapshotMotion.Extrapolate(b.Prev.x, b.Prev.y, b.PrevServerTime, b.Cur.x, b.Cur.y, b.CurServerTime, ahead, out x, out y);
+                        pos = new Vector2(x, y);
                     }
                 }
 
@@ -255,13 +287,17 @@ namespace WolMultiplayer.Network
                 if (enemy.health != null && enemy.health.CurrentHealthValue != b.Hp)
                     enemy.health.CurrentHealthValue = b.Hp; // host-authoritative HP
 
-                // Drive the FSM state from the host so animations (idle/attack/hurt)
-                // match. Never override a locally-dying puppet.
-                if (b.State != null && enemy.fsm != null
-                    && enemy.fsm.currentStateName != DeadStateName
-                    && enemy.fsm.currentStateName != b.State
-                    && enemy.fsm.HasState(b.State))
-                    enemy.fsm.ChangeState(b.State);
+                // Alive AI OnEnter paths require host-only targets/coroutines. Replaying
+                // Attack here threw and aborted the entire sync pump. Mirror the animator,
+                // not AI execution; reliable ClientKill retains native death cleanup.
+                if (enemy.anim != null && enemy.anim.HasState(0, b.Animation))
+                {
+                    var animation = enemy.anim.GetCurrentAnimatorStateInfo(0);
+                    if (animation.fullPathHash != b.Animation || Mathf.Abs(animation.normalizedTime - b.AnimationTime) > 0.3f)
+                        enemy.anim.Play(b.Animation, 0, b.AnimationTime);
+                    enemy.anim.speed = Mathf.Clamp(b.AnimationSpeed, 0, 5);
+                    if (enemy.spriteRenderer != null) enemy.spriteRenderer.enabled = b.Visible;
+                }
             }
         }
 

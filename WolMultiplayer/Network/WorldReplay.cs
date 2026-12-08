@@ -137,6 +137,7 @@ namespace WolMultiplayer.Network
                 // the title screen must see zero behavioral change).
                 if (!peer.BiomeSent)
                 {
+                    SessionProgress.SendTo(peer.ConnId);
                     peer.BiomeSent = true;
                     SendBiomeOrder(peer);
                 }
@@ -172,10 +173,10 @@ namespace WolMultiplayer.Network
 
             if (complete && _retainedScene == scene)
             {
+                SendSceneRelay(peer.ConnId, scene); // Establish the new world before its retained data.
                 NetManager.SendTo(peer.ConnId, MsgType.LayoutData, _retainedLayout!, DeliveryMode.ReliableOrdered);
                 NetManager.SendTo(peer.ConnId, MsgType.SpawnData, _retainedSpawn!, DeliveryMode.ReliableOrdered);
                 NetManager.SendTo(peer.ConnId, MsgType.TerrainData, _retainedTerrain!, DeliveryMode.ReliableOrdered);
-                SendSceneRelay(peer.ConnId, scene);
                 Plugin.Log.LogInfo(
                     "[Sync] JoinReplay bundle -> slot " + peer.Slot + " (connId=" + peer.ConnId + "): " +
                     "layout=" + _retainedLayout!.Length + "B, spawn=" + _retainedSpawn!.Length + "B, " +
@@ -183,8 +184,9 @@ namespace WolMultiplayer.Network
                 return;
             }
 
-            if (scene == HubScene)
+            if (scene == HubScene || scene == "Tutorial" || GameController.bossLevelNameDict.ContainsValue(scene) || scene.StartsWith("FinalBoss", System.StringComparison.Ordinal))
             {
+                // Fresh saves start in the authored Tutorial scene, which has no procedural retention.
                 // Static floor: the scene relay alone reproduces exactly what
                 // a first-life peer loads (identical-by-construction content).
                 SendSceneRelay(peer.ConnId, scene);

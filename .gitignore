@@ -17,3 +17,14 @@ autotest-runs/
 # Personal tool configuration.
 .claude/
 opencode.json
+/*.log
+artifacts/
+
+# Private fixtures and publication artifacts
+local/
+publication/
+*.pdb
+*.zip
+*.gd
+*.gs
+*.dmp

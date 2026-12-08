@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Text;
 using HarmonyLib;
@@ -5,165 +6,202 @@ using UnityEngine;
 
 namespace WolMultiplayer.Network
 {
-    // Wizard-config (loadout) sync — PlayerConfig 0x0D.
-    //
-    // Ownership: each side owns ITS player's loadout choice (host → P1, client → P2);
-    // the host stays authoritative for gameplay. Changes are detected by comparing a
-    // snapshot string each frame — this catches every mutation path (arcana selector,
-    // equip menu, skill pickups) without patching each one. The receiver continuously
-    // reconciles the remote player toward the last received config, which also
-    // self-heals respawns (PvP rounds destroy and respawn players with default
-    // loadouts) without any spawn hooks.
+    // Clients request loadout changes; only host snapshots are authoritative.
     public static class PlayerConfigSync
     {
-        private const int SkillSlots = 4;
-
-        private static string? _lastSentSnapshot;
-        // Last received config per slot, plus its snapshot for cheap comparison.
-        private static readonly byte[]?[] _received = new byte[]?[NetManager.MaxSlots];
-        private static readonly string?[] _receivedSnapshot = new string?[NetManager.MaxSlots];
-        private static float _lastApplyTime = -10f;
-
+        private const int SkillSlots = 6;
+        private sealed class Config
+        {
+            internal int Slot;
+            internal string Outfit = "", Item = "";
+            internal string Stock = "";
+            internal bool StockSignature, StockEmpowered;
+            internal readonly string[] Skills = new string[SkillSlots];
+            internal readonly bool[] Signature = new bool[SkillSlots], Empowered = new bool[SkillSlots];
+        }
+        private static readonly byte[]?[] Received = new byte[]?[NetManager.MaxSlots];
+        private static readonly string?[] Sent = new string?[NetManager.MaxSlots];
+        private static string? _ownSent;
+        private static float _resend;
         public static void Reset()
         {
-            _lastSentSnapshot = null;
-            for (int i = 0; i < _received.Length; i++) { _received[i] = null; _receivedSnapshot[i] = null; }
+            _ownSent = null; _resend = 0;
+            for (int i = 0; i < Received.Length; i++) { Received[i] = null; Sent[i] = null; }
         }
-
-        private static int OwnPlayerID =>
-            NetManager.OwnSlot >= 0 ? NetManager.OwnSlot : (NetManager.IsHost ? 0 : 1);
-
         public static void OnReceived(byte[] data)
         {
-            if (data.Length < 1) return;
-            byte id = data[0];
-            if (id >= NetManager.MaxSlots) return;
-            _received[id] = data;
-            _receivedSnapshot[id] = SnapshotOf(data);
+            if (data.Length > 0 && data.Length <= 16384 && data[0] < Received.Length) Received[data[0]] = data;
         }
-
-        // Called every frame from Plugin.LateUpdate on both sides.
+        private static bool Ready(Player p) => p != null && p.fsm != null && p.inventory != null && p.skillsDict != null
+            && p.assignedSkills != null && p.assignedSkills.Length >= SkillSlots;
         public static void Update()
         {
             if (!NetManager.IsConnected) return;
             var players = GameController.playerScripts;
             if (players == null) return;
-
-            // 1. Own player: send config when it changes.
-            int own = OwnPlayerID;
-            if (own >= 0 && own < players.Length && players[own] != null)
+            // Capture UI intent before an older periodic host snapshot can overwrite it.
+            int local = NetManager.OwnSlot;
+            if (!NetManager.IsHost && _ownSent != null && local >= 0 && local < players.Length && Ready(players[local]))
             {
-                string snapshot = BuildSnapshot(players[own]);
-                if (snapshot != _lastSentSnapshot)
+                var request = Capture(players[local]); string fingerprint = Fingerprint(request);
+                if (fingerprint != _ownSent) { _ownSent = fingerprint; NetManager.SendMsg(MsgType.PlayerConfig, Encode(request)); }
+            }
+            for (int i = 0; i < players.Length && i < Received.Length; i++)
+            {
+                var data = Received[i];
+                if (data == null || !Ready(players[i])) continue;
+                Received[i] = null;
+                try
                 {
-                    _lastSentSnapshot = snapshot;
-                    NetManager.SendMsg(MsgType.PlayerConfig, Serialize(players[own]));
-                    Plugin.Log.LogInfo($"[Config] Sent P{own}: {snapshot}");
+                    var config = Decode(data);
+                    var player = players[i];
+                    if (NetManager.IsHost && !AllowedRequest(player, config))
+                    {
+                        NetManager.SendMsg(MsgType.PlayerConfig, Encode(Capture(player)));
+                        Plugin.Log.LogWarning("[Config] Rejected unavailable loadout for slot " + i);
+                        continue;
+                    }
+                    if (Fingerprint(Capture(player)) != Fingerprint(config)) Apply(player, config);
+                    if (NetManager.IsHost) Sent[i] = null;
+                    else if (i == NetManager.OwnSlot) _ownSent = Fingerprint(Capture(player));
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("[Config] Invalid loadout dropped: " + e.Message); }
+            }
+            if (NetManager.IsHost)
+            {
+                bool refresh = Time.unscaledTime >= _resend;
+                if (refresh) _resend = Time.unscaledTime + 1;
+                for (int i = 0; i < players.Length && i < Sent.Length; i++)
+                {
+                    if (!Ready(players[i])) continue;
+                    var config = Capture(players[i]); string snapshot = Fingerprint(config);
+                    if (!refresh && Sent[i] == snapshot) continue;
+                    Sent[i] = snapshot; NetManager.SendMsg(MsgType.PlayerConfig, Encode(config));
                 }
             }
-
-            // 2. EVERY remote slot: reconcile toward its last received config.
-            for (int remote = 0; remote < NetManager.MaxSlots; remote++)
+            else
             {
-                if (remote == own) continue;
-                var data = _received[remote];
-                if (data == null || remote >= players.Length || players[remote] == null) continue;
-
-                if (BuildSnapshot(players[remote]) != _receivedSnapshot[remote]
-                    && Time.unscaledTime - _lastApplyTime > 1f) // throttle if a skill can't apply
-                {
-                    _lastApplyTime = Time.unscaledTime;
-                    Apply(players[remote], data);
-                }
+                int own = NetManager.OwnSlot;
+                if (_ownSent == null || own < 0 || own >= players.Length || !Ready(players[own])) return;
+                var config = Capture(players[own]); string snapshot = Fingerprint(config);
+                if (snapshot == _ownSent) return;
+                _ownSent = snapshot; NetManager.SendMsg(MsgType.PlayerConfig, Encode(config));
             }
         }
-
-        private static string BuildSnapshot(Player p)
+        private static Config Capture(Player player)
         {
-            var sb = new StringBuilder(p.outfitID ?? "default");
+            var result = new Config { Slot = player.playerID, Outfit = player.outfitID ?? "default", Item = player.designatedItemID ?? "" };
+            if (player.stockSkill != null)
+            { result.Stock = player.stockSkill.skillID; result.StockSignature = player.stockSkill.isSignature; result.StockEmpowered = player.stockSkill.IsEmpowered; }
             for (int i = 0; i < SkillSlots; i++)
             {
-                var s = (p.assignedSkills != null && i < p.assignedSkills.Length)
-                    ? p.assignedSkills[i] : null;
-                sb.Append('|').Append(s != null ? s.skillID : string.Empty)
-                  .Append(s != null && s.isSignature ? "!" : string.Empty);
+                var skill = player.assignedSkills[i]; result.Skills[i] = skill != null ? skill.skillID : "";
+                result.Signature[i] = skill != null && skill.isSignature;
+                result.Empowered[i] = skill != null && skill.IsEmpowered;
             }
-            return sb.ToString();
+            return result;
         }
-
-        private static byte[] Serialize(Player p)
+        private static string Fingerprint(Config config)
         {
-            using (var ms = new MemoryStream())
-            using (var w = new BinaryWriter(ms))
-            {
-                w.Write((byte)p.playerID);
-                w.Write(p.outfitID ?? "default");
-                for (int i = 0; i < SkillSlots; i++)
-                {
-                    var s = (p.assignedSkills != null && i < p.assignedSkills.Length)
-                        ? p.assignedSkills[i] : null;
-                    w.Write(s != null ? s.skillID : string.Empty);
-                    w.Write(s != null && s.isSignature);
-                }
-                w.Flush();
-                return ms.ToArray();
-            }
+            var text = new StringBuilder(config.Outfit).Append('|').Append(config.Item);
+            text.Append('|').Append(config.Stock).Append(config.StockSignature ? "!" : "").Append(config.StockEmpowered ? "+" : "");
+            for (int i = 0; i < SkillSlots; i++)
+                text.Append('|').Append(config.Skills[i]).Append(config.Signature[i] ? "!" : "").Append(config.Empowered[i] ? "+" : "");
+            return text.ToString();
         }
-
-        // Snapshot string equivalent to BuildSnapshot, derived from the wire format.
-        private static string SnapshotOf(byte[] data)
+        private static byte[] Encode(Config config)
         {
-            using (var ms = new MemoryStream(data))
-            using (var r = new BinaryReader(ms))
+            using (var stream = new MemoryStream()) using (var w = new BinaryWriter(stream))
             {
-                r.ReadByte();
-                var sb = new StringBuilder(r.ReadString());
+                w.Write((byte)config.Slot); PacketIO.Text(w, config.Outfit); PacketIO.Text(w, config.Item);
+                PacketIO.Text(w, config.Stock); w.Write(config.StockSignature); w.Write(config.StockEmpowered);
                 for (int i = 0; i < SkillSlots; i++)
-                {
-                    string id = r.ReadString();
-                    bool sig = r.ReadBoolean();
-                    sb.Append('|').Append(id).Append(sig ? "!" : string.Empty);
-                }
-                return sb.ToString();
+                { PacketIO.Text(w, config.Skills[i]); w.Write(config.Signature[i]); w.Write(config.Empowered[i]); }
+                return stream.ToArray();
             }
         }
-
-        private static void Apply(Player p, byte[] data)
+        private static Config Decode(byte[] data)
         {
-            using (var ms = new MemoryStream(data))
-            using (var r = new BinaryReader(ms))
+            using (var r = new BinaryReader(new MemoryStream(data)))
             {
-                r.ReadByte();
-                string outfit = r.ReadString();
-                if (p.outfitID != outfit)
-                    p.EquipOutfit(outfit);
+                var config = new Config { Slot = r.ReadByte(), Outfit = PacketIO.Text(r), Item = PacketIO.Text(r) };
+                config.Stock = PacketIO.Text(r); config.StockSignature = r.ReadBoolean(); config.StockEmpowered = r.ReadBoolean();
+                if (config.Slot >= NetManager.MaxSlots) throw new InvalidDataException("Invalid loadout slot");
                 for (int i = 0; i < SkillSlots; i++)
-                {
-                    string id = r.ReadString();
-                    bool sig = r.ReadBoolean();
-                    var current = (p.assignedSkills != null && i < p.assignedSkills.Length)
-                        ? p.assignedSkills[i] : null;
-                    string currentID = current != null ? current.skillID : string.Empty;
-                    bool currentSig = current != null && current.isSignature;
-                    if (currentID != id || currentSig != sig)
-                        p.AssignSkillSlot(i, id, setSignature: true, signatureStatus: sig);
-                }
+                { config.Skills[i] = PacketIO.Text(r); config.Signature[i] = r.ReadBoolean(); config.Empowered[i] = r.ReadBoolean(); }
+                PacketIO.End(r); return config;
             }
-            // HUD icons don't follow AssignSkillSlot alone — mirror the game's own
-            // bulk-load path (Player.LoadData), which refreshes the cooldown UI after
-            // assigning all slots.
-            try
+        }
+        private static bool AllowedRequest(Player player, Config config)
+        {
+            if (config.Slot <= 0 || config.Slot != player.playerID) return false;
+            bool hub = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "PlayerRoom";
+            var data = GameDataManager.gameData;
+            bool outfit;
+            if (config.Outfit != player.outfitID && (!hub || !data.outfitDataDictionary.TryGetValue(config.Outfit, out outfit) || !outfit)) return false;
+            if (config.Item != player.designatedItemID)
             {
-                var hud = Traverse.Create(p).Field("lowerHUD").GetValue();
-                var cooldownUI = hud != null ? Traverse.Create(hud).Field("cooldownUI").GetValue() : null;
-                if (cooldownUI != null)
-                    Traverse.Create(cooldownUI).Method("RefreshEntries").GetValue();
+                GameData.StoredItemData item;
+                if (!hub || !LootManager.completeItemDict.ContainsKey(config.Item) || LootManager.completeItemDict[config.Item].isCursed
+                    || (config.Item != Globals.startingItemID && (!data.ItemDataDict.TryGetValue(config.Item, out item) || !item.isUnlocked))) return false;
             }
-            catch (System.Exception e)
+            var current = Capture(player);
+            var used = new System.Collections.Generic.HashSet<string>();
+            for (int i = 0; i <= SkillSlots; i++)
             {
-                Plugin.Log.LogWarning($"[Config] HUD refresh failed: {e.Message}");
+                string id = i == SkillSlots ? config.Stock : config.Skills[i];
+                bool signature = i == SkillSlots ? config.StockSignature : config.Signature[i];
+                bool empowered = i == SkillSlots ? config.StockEmpowered : config.Empowered[i];
+                if (id.Length == 0) continue;
+                if (!player.skillsDict.ContainsKey(id) || !used.Add(id)) return false;
+                var definition = player.skillsDict[id];
+                if ((i == 0 && !definition.isBasic) || (i == 1 && !definition.isDash) || (i > 1 && (definition.isBasic || definition.isDash))) return false;
+                bool granted = false;
+                for (int n = 0; n < SkillSlots; n++)
+                    if (current.Skills[n] == id && (!signature || current.Signature[n]) && (!empowered || current.Empowered[n])) granted = true;
+                if (current.Stock == id && (!signature || current.StockSignature) && (!empowered || current.StockEmpowered)) granted = true;
+                if (granted) continue;
+                GameData.StoredSkillData skill;
+                if (!hub || !data.skillDataDictionary.TryGetValue(id, out skill) || !skill.isUnlocked
+                    || (signature && !skill.signatureUnlocked) || (empowered && !signature)) return false;
             }
-            Plugin.Log.LogInfo($"[Config] Applied P{p.playerID}: {BuildSnapshot(p)}");
+            return true;
+        }
+        private static void Apply(Player player, Config config)
+        {
+            // Validate every identifier before modifying any part of the live loadout.
+            for (int i = 0; i < SkillSlots; i++)
+                if (config.Skills[i].Length > 0 && !player.skillsDict.ContainsKey(config.Skills[i]))
+                    throw new InvalidDataException("Unknown skill " + config.Skills[i]);
+            if (!GameDataManager.gameData.outfitDataDictionary.ContainsKey(config.Outfit))
+                throw new InvalidDataException("Unknown outfit");
+            if (config.Stock.Length > 0 && !player.skillsDict.ContainsKey(config.Stock)) throw new InvalidDataException("Unknown stock skill");
+            if (config.Item.Length > 0 && !LootManager.completeItemDict.ContainsKey(config.Item))
+                throw new InvalidDataException("Unknown designated relic");
+            if (config.Outfit != player.outfitID) player.EquipOutfit(config.Outfit);
+            for (int i = 0; i < SkillSlots; i++)
+            {
+                string id = config.Skills[i];
+                if (id.Length > 0 && !player.skillsDict.ContainsKey(id)) throw new InvalidDataException("Unknown skill " + id);
+                var skill = player.assignedSkills[i];
+                if ((skill != null ? skill.skillID : "") == id && (skill != null && skill.isSignature) == config.Signature[i]
+                    && (skill != null && skill.IsEmpowered) == config.Empowered[i]) continue;
+                player.AssignSkillSlot(i, id, true, config.Signature[i]);
+                skill = player.assignedSkills[i];
+                if (skill != null) skill.SetEmpowered(config.Empowered[i], EmpowerStatMods.DefaultEmpowerMod);
+            }
+            if (player.designatedItemID != config.Item && config.Item.Length > 0 && LootManager.completeItemDict.ContainsKey(config.Item))
+            {
+                if (player.inventory.ContainsItem(player.designatedItemID)) player.inventory.RemoveItem(player.designatedItemID, true);
+                player.GiveDesignatedItem(config.Item);
+            }
+            player.stockSkill = config.Stock.Length == 0 ? null : player.skillsDict[config.Stock];
+            if (player.stockSkill != null)
+            { player.stockSkill.isSignature = config.StockSignature; player.stockSkill.SetEmpowered(config.StockEmpowered, EmpowerStatMods.DefaultEmpowerMod); }
+            var hud = Traverse.Create(player).Field("lowerHUD").GetValue();
+            var cooldown = hud != null ? Traverse.Create(hud).Field("cooldownUI").GetValue() : null;
+            if (cooldown != null) Traverse.Create(cooldown).Method("RefreshEntries").GetValue();
+            Plugin.Log.LogInfo("[Config] Applied six-slot authoritative loadout for P" + player.playerID);
         }
     }
 }

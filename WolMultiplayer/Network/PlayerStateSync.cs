@@ -4,20 +4,70 @@ using UnityEngine;
 
 namespace WolMultiplayer.Network
 {
-    // Host → client, every frame: authoritative position/facing/HP for both players.
-    // The client's player objects are puppets — local simulation runs but these values
-    // overwrite it each LateUpdate.
+    // Host snapshots: reconcile the local predicted body and interpolate remote bodies.
     public static class PlayerStateSync
     {
-        // The local player predicts from its own input; we only snap it to the host's
-        // authoritative position when it diverges by more than this (units) — catches
-        // gross mismatch (knockback/dash) without per-frame jitter on normal movement.
-        // Fairness config: own-wizard prediction budget (see README Fairness section).
-        private static float LocalSnapThreshold => Plugin.InputSnapThresholdCfg?.Value ?? 1.5f;
+        private sealed class RemoteMotion
+        {
+            internal Entity? Entity;
+            internal Vector2 From, To;
+            internal float At, Duration;
+            internal void Receive(Entity entity, Vector2 target)
+            {
+                float now = Time.unscaledTime;
+                if (Entity != entity || Vector2.Distance(To, target) >= 8)
+                { Entity = entity; From = To = target; SetPosition(entity, target); Duration = 0; }
+                else
+                { From = entity.transform.position; To = target; Duration = Mathf.Clamp(now - At, 1f / 60f, 0.1f); }
+                At = now;
+            }
+            internal void Tick()
+            {
+                if (Entity == null) return;
+                SetPosition(Entity, Duration <= 0 ? To : Vector2.Lerp(From, To, Mathf.Clamp01((Time.unscaledTime - At) / Duration)));
+                var body = Entity.GetComponent<Rigidbody2D>();
+                if (body != null) body.velocity = Vector2.zero;
+            }
+        }
+        private static readonly RemoteMotion[] Remote = BuildRemote();
+        private static RemoteMotion[] BuildRemote()
+        { var result = new RemoteMotion[NetManager.MaxSlots * 2]; for (int i = 0; i < result.Length; i++) result[i] = new RemoteMotion(); return result; }
+        private static readonly PredictionHistory History = new PredictionHistory();
+        private static readonly ReconciliationSmoother Smooth = new ReconciliationSmoother();
+        private static Entity? _predictedEntity;
+        internal static Vector2 CameraOffset => new Vector2(Smooth.ViewX, Smooth.ViewY);
+        private static int _predictedObject, _scene;
+        private static uint _serial, _lastSerial;
+        private static float _nextSend, _nextDiagnostic;
+        internal static int CorrectionCount;
+        internal static void Reset()
+        {
+            History.Reset(); Smooth.Reset(); _predictedEntity = null; _predictedObject = 0; _scene = 0; _lastSerial = 0; _nextSend = 0;
+            System.Array.Clear(_ownAligned, 0, _ownAligned.Length);
+            foreach (var motion in Remote) motion.Entity = null;
+        }
+        private static void CheckScene()
+        {
+            int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetHashCode();
+            if (scene != _scene) { Reset(); _scene = scene; }
+        }
+        internal static void RecordPrediction(uint sequence, Player player)
+        {
+            CheckScene();
+            var ghost = player.IsDead ? CombatSync.GhostFor(player) : null;
+            var entity = ghost != null ? (Entity)ghost : player;
+            if (_predictedObject != entity.GetInstanceID()) { History.Reset(); Smooth.Reset(); _predictedObject = entity.GetInstanceID(); _predictedEntity = entity; }
+            var body = entity.GetComponent<Rigidbody2D>();
+            Vector2 position = body != null ? body.position : (Vector2)entity.transform.position;
+            History.Record(sequence, position.x + Smooth.PendingX, position.y + Smooth.PendingY);
+        }
 
         public static void HostSend()
         {
             if (!NetManager.IsConnected || !NetManager.IsHost) return;
+            CheckScene();
+            if (LoadingScreen.loading || Time.unscaledTime < _nextSend) return;
+            _nextSend = Time.unscaledTime + 1f / 30f;
             var players = GameController.playerScripts;
             if (players == null) return;
 
@@ -25,6 +75,8 @@ namespace WolMultiplayer.Network
             using (var w = new BinaryWriter(ms))
             {
                 byte count = 0;
+                w.Write(++_serial);
+                PacketIO.Text(w, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
                 long countPos = ms.Position;
                 w.Write(count); // placeholder
 
@@ -33,7 +85,7 @@ namespace WolMultiplayer.Network
                     var p = players[i];
                     if (p == null) continue;
                     w.Write((byte)i);
-                    var pos = p.transform.position;
+                    Vector2 pos = p.rigidbody2D != null ? p.rigidbody2D.position : (Vector2)p.transform.position;
                     w.Write(pos.x);
                     w.Write(pos.y);
                     w.Write((byte)p.facingDirection);
@@ -50,6 +102,17 @@ namespace WolMultiplayer.Network
                                                    : Vector2.zero;
                     w.Write(mv.x);
                     w.Write(mv.y);
+                    w.Write(NetManager.RemoteInputs[i].Sequence);
+                    var ghost = CombatSync.GhostFor(p);
+                    w.Write(ghost != null);
+                    if (ghost != null)
+                    {
+                        w.Write(ghost.transform.position.x); w.Write(ghost.transform.position.y);
+                        w.Write(ghost.soulCount); w.Write(ghost.soulRequired);
+                    }
+                    var animation = p.anim.GetCurrentAnimatorStateInfo(0);
+                    w.Write(animation.fullPathHash); w.Write(animation.normalizedTime); w.Write(p.anim.speed);
+                    w.Write(p.spriteRenderer != null && p.spriteRenderer.enabled);
                     count++;
                 }
                 if (count == 0) return;
@@ -143,13 +206,19 @@ namespace WolMultiplayer.Network
 
         public static void ClientApply(byte[] data)
         {
+            CheckScene();
             var players = GameController.playerScripts;
             if (players == null) return;
 
             using (var ms = new MemoryStream(data))
             using (var r = new BinaryReader(ms))
             {
+                uint serial = r.ReadUInt32();
+                string scene = PacketIO.Text(r);
+                if (scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene().name || serial <= _lastSerial) return;
+                _lastSerial = serial;
                 byte count = r.ReadByte();
+                if (count > NetManager.MaxSlots) throw new InvalidDataException("Invalid player count");
                 for (int i = 0; i < count; i++)
                 {
                     byte id     = r.ReadByte();
@@ -160,6 +229,15 @@ namespace WolMultiplayer.Network
                     bool dead   = r.ReadBoolean();
                     float mvx   = r.ReadSingle();
                     float mvy   = r.ReadSingle();
+                    uint ack = r.ReadUInt32();
+                    bool hasGhost = r.ReadBoolean();
+                    float gx = 0, gy = 0; int souls = 0, required = 1;
+                    if (hasGhost) { gx = r.ReadSingle(); gy = r.ReadSingle(); souls = PacketIO.Number(r, 100000); required = PacketIO.Number(r, 100000); }
+                    int animationHash = r.ReadInt32(); float animationTime = r.ReadSingle(), animationSpeed = r.ReadSingle();
+                    bool visible = r.ReadBoolean();
+                    if (!Finite(x) || !Finite(y) || !Finite(gx) || !Finite(gy) || !Finite(mvx) || !Finite(mvy)
+                        || !Finite(animationTime) || !Finite(animationSpeed) || hp < 0 || id >= NetManager.MaxSlots)
+                        throw new InvalidDataException("Invalid player snapshot");
 
                     // Feed the authoritative vector into the slot's RemoteInputs so
                     // InputInjector's GetMoveVector prefix serves it to the puppet's
@@ -202,23 +280,23 @@ namespace WolMultiplayer.Network
                     var rb = p.GetComponent<Rigidbody2D>();
                     var hostPos = new Vector2(x, y);
                     // The locally-controlled player is THIS instance's own slot; all
-                    // others are remote puppets (hard-corrected every frame).
+                    // others are interpolated remote puppets.
                     bool isLocal = id == NetManager.OwnSlot;
                     if (!isLocal)
                     {
-                        if (rb != null) { rb.position = hostPos; rb.velocity = Vector2.zero; }
-                        p.transform.position = new Vector3(x, y, p.transform.position.z);
+                        Remote[id].Receive(p, hostPos);
                     }
                     else
                     {
                         Vector2 cur = rb != null ? rb.position : (Vector2)p.transform.position;
-                        if (!_ownAligned[id] || Vector2.Distance(cur, hostPos) > LocalSnapThreshold)
+                        if (!_ownAligned[id])
                         {
                             if (rb != null) { rb.position = hostPos; rb.velocity = Vector2.zero; }
                             p.transform.position = new Vector3(x, y, p.transform.position.z);
                             _ownAligned[id] = true;
+                            History.Reset(); Smooth.Reset();
                         }
-                        // else: keep local prediction (responsive, no per-frame snap)
+                        else if (!dead && !p.IsDead) CorrectPredicted(p, ack, hostPos);
                     }
                     // facingDirection is intentionally NOT applied (byte still read
                     // for wire compatibility): the game switches directional anims on
@@ -238,12 +316,17 @@ namespace WolMultiplayer.Network
                     // nothing to revive it → stuck-dead on P2's instance only
                     // (host never applies the flag). Correcting both directions
                     // removes the client's dependence on its own round timing.
-                    if (p.fsm != null)
+                    CombatSync.ApplyingLife = true;
+                    try
                     {
+                        if (p.fsm == null) continue;
                         bool clientDead = p.fsm.currentStateName == "Dead";
                         if (dead && !clientDead && p.fsm.HasState("Dead"))
                         {
-                            p.fsm.ChangeState("Dead");
+                            bool spawn = p.spawnGhostOnDeath;
+                            p.spawnGhostOnDeath = false; // Ghost existence comes from the same authoritative snapshot.
+                            try { p.fsm.ChangeState("Dead"); }
+                            finally { p.spawnGhostOnDeath = spawn; }
                             Plugin.Log.LogInfo($"[Sync] Player {id} death mirrored from host");
                         }
                         else if (!dead && clientDead)
@@ -254,10 +337,76 @@ namespace WolMultiplayer.Network
                             // originPosition:false — the stream owns position; HP is
                             // corrected above/next frame.
                             p.ResetPlayer(false, true, true, true);
+                            p.health.CurrentHealthValue = hp; // ResetPlayer fully restores by default.
                             Plugin.Log.LogInfo($"[Sync] Player {id} revival mirrored from host");
                         }
                     }
+                    finally { CombatSync.ApplyingLife = false; }
+                    if (!hasGhost) CombatSync.RemoveGhost(p);
+                    else
+                    {
+                        var ghost = CombatSync.EnsureGhost(p);
+                        if (ghost != null)
+                        {
+                            ghost.soulCount = souls; ghost.soulRequired = required;
+                            if (isLocal) CorrectPredicted(ghost, ack, new Vector2(gx, gy));
+                            else Remote[id + NetManager.MaxSlots].Receive(ghost, new Vector2(gx, gy));
+                        }
+                    }
+                    if (!isLocal && p.anim != null && p.anim.HasState(0, animationHash))
+                    {
+                        var current = p.anim.GetCurrentAnimatorStateInfo(0);
+                        if (current.fullPathHash != animationHash || Mathf.Abs(current.normalizedTime - animationTime) > 0.3f)
+                            p.anim.Play(animationHash, 0, animationTime);
+                        p.anim.speed = Mathf.Clamp(animationSpeed, 0, 5);
+                        if (p.spriteRenderer != null) p.spriteRenderer.enabled = visible;
+                    }
                 }
+                PacketIO.End(r);
+            }
+        }
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value) && Mathf.Abs(value) < 10000000;
+        private static void SetPosition(Entity entity, Vector2 position)
+        {
+            var body = entity.GetComponent<Rigidbody2D>();
+            if (body != null) body.position = position;
+            entity.transform.position = new Vector3(position.x, position.y, entity.transform.position.z);
+        }
+        private static void CorrectPredicted(Entity entity, uint ack, Vector2 hostPos)
+        {
+            if (_predictedObject != entity.GetInstanceID()) return;
+            float dx, dy;
+            if (!History.Reconcile(ack, hostPos.x, hostPos.y, out dx, out dy, 0.15f)) return;
+            var error = new Vector2(dx, dy);
+            if (error.sqrMagnitude < 0.00000001f) return;
+            if (error.magnitude >= 8)
+            {
+                // A native portal may already have moved this body. Its old
+                // acknowledgement is an absolute rebase, never another displacement.
+                SetPosition(entity, hostPos);
+                History.Reset(); Smooth.Reset();
+                CorrectionCount++;
+                if (Time.unscaledTime >= _nextDiagnostic)
+                {
+                    _nextDiagnostic = Time.unscaledTime + 2;
+                    Plugin.Log.LogInfo("[Latency] acknowledged correction=" + error.magnitude + " ack=" + ack + " rtt=" + NetManager.LastRttMs);
+                }
+            }
+            else Smooth.Add(dx, dy);
+        }
+        internal static void ClientTick()
+        {
+            if (NetManager.IsHost || !NetManager.IsConnected) return;
+            foreach (var motion in Remote) motion.Tick();
+            if (_predictedEntity == null) return;
+            var state = _predictedEntity.fsm != null ? _predictedEntity.fsm.currentState : null;
+            bool defer = state is Player.BaseDashState || state is Player.PlayerFallState || state is Player.PlayerTeleToLocState;
+            float dx, dy; Smooth.Step(Time.unscaledDeltaTime, defer, out dx, out dy);
+            if (dx != 0 || dy != 0)
+            {
+                var body = _predictedEntity.GetComponent<Rigidbody2D>();
+                Vector2 pos = body != null ? body.position : (Vector2)_predictedEntity.transform.position;
+                SetPosition(_predictedEntity, pos + new Vector2(dx, dy));
             }
         }
     }

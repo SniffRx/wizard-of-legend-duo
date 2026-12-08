@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using WolMultiplayer.Network;
+using WolMultiplayer.UI;
 
 namespace WolMultiplayer
 {
@@ -32,21 +33,23 @@ namespace WolMultiplayer
         }
 
         static bool        _netPanelActive;
+        private static bool _couldStart;
+        internal static bool PanelActive => _netPanelActive;
         static int         _netIndex;
         static List<NetMenuItem> _items = null!;
-        static Text[]      _itemTexts = null!;
         static GameObject  _netPanel = null!;
         static TitleScreen _ts       = null!;
-        static int         _enabledFontSize;
-        static int         _disabledFontSize;
 
         // IP edit mode
         static bool   _editingIp;
         static string _ipBuffer = "";
         const  int    MaxIpLen = 40;
 
-        static string HostIP => Plugin.HostIP?.Value ?? "127.0.0.1";
+        static string HostIP => Plugin.UsingSteam ? Plugin.SteamLobby?.Value ?? "" : Plugin.HostIP?.Value ?? "127.0.0.1";
         static bool   Idle   => NetManager.State == ConnectionState.Idle;
+        private static bool CanStart => NetManager.IsHost && NetManager.IsConnected;
+        private static string HostAction => Idle ? (Plugin.UsingSteam ? "Create lobby" : "Host game")
+            : CanStart ? "Start run" : NetManager.IsHost ? "Waiting for a friend" : "Waiting for host";
 
         // ── Awake postfix: inject menu item + build sub-panel ────────────────
 
@@ -57,8 +60,6 @@ namespace WolMultiplayer
             _ts             = __instance;
             _netPanelActive = false;
             _editingIp      = false;
-            _enabledFontSize  = __instance.enabledFontSize;
-            _disabledFontSize = __instance.disabledFontSize;
 
             Transform titleMenu = __instance.transform.Find("TitleMenu");
             Transform creditsT  = titleMenu.Find("Credits");
@@ -96,24 +97,28 @@ namespace WolMultiplayer
             _items = new List<NetMenuItem>
             {
                 new NetMenuItem(
-                    () => Idle ? "Host Game"
+                    () => Idle ? (Plugin.UsingSteam ? "Host via Steam Relay" : "Host Game")
                         : NetManager.State == ConnectionState.Hosting
-                            ? $"Hosting on port {NetManager.Port}…" : "",
-                    () => { if (Idle) NetManager.StartHost(); },
-                    () => Idle),
+                            ? (Plugin.UsingSteam ? "Steam lobby: " + SteamTransport.LobbyId : $"Hosting on port {NetManager.Port}…") : "",
+                    () => { if (Idle) NetManager.StartHost(); else TryStartRun(); },
+                    () => Idle || CanStart),
 
                 new NetMenuItem(
                     () => NetManager.State == ConnectionState.Connecting ? $"Connecting to {HostIP}…"
                         : !Idle ? ""
-                        : _editingIp ? $"Join: {_ipBuffer}_"   // prompt for IP after clicking
-                        : "Join Game",
-                    () => { if (Idle) BeginIpEdit(); },          // click Join → enter IP → connect
+                        : _editingIp ? "Connect" : "Join a friend",
+                    () => { if (Idle) { if (_editingIp) CommitIp(); else BeginIpEdit(); } },
                     () => Idle),
 
+                new NetMenuItem(() => "Device setup", () => Devices.AssignedInput.PanelOpen = true, () => true),
+                new NetMenuItem(() => "Invite friend", () => NetManager.InviteSteamFriend(), () => NetManager.IsHost && SteamTransport.LobbyId.Length > 0),
+                new NetMenuItem(() => "Copy lobby ID", () => GUIUtility.systemCopyBuffer = SteamTransport.LobbyId, () => SteamTransport.LobbyId.Length > 0),
+
                 new NetMenuItem(
-                    () => Idle ? "Back" : "Cancel",
-                    () => { if (Idle) CloseNetPanel(_ts); else NetManager.Disconnect(); },
+                    () => "Back",
+                    () => CloseNetPanel(_ts, disconnect: false),
                     () => true),
+                new NetMenuItem(() => "Leave lobby", () => NetManager.Disconnect(), () => !Idle),
             };
         }
 
@@ -138,58 +143,81 @@ namespace WolMultiplayer
         {
             GameObject panel = new GameObject("NetPanel", typeof(RectTransform));
             panel.transform.SetParent(root, worldPositionStays: false);
-            RectTransform panelRT = panel.GetComponent<RectTransform>();
-            panelRT.anchorMin = Vector2.zero;
-            panelRT.anchorMax = Vector2.one;
-            panelRT.sizeDelta = Vector2.zero;
-            panelRT.anchoredPosition = Vector2.zero;
-
-            Transform styleRef = titleMenu.Find("SinglePlayer"); // style + first position
-            Transform stepRef  = titleMenu.Find("TwoPlayers");   // second position → row step
-            Vector3 basePos = styleRef.position;
-            Vector3 step    = stepRef.position - styleRef.position;
-
-            _itemTexts = new Text[_items.Count];
-            for (int i = 0; i < _items.Count; i++)
-            {
-                GameObject go = UnityEngine.Object.Instantiate(styleRef.gameObject, panel.transform, worldPositionStays: true);
-                go.name = "NetItem" + i;
-                go.transform.position = basePos + step * i;
-
-                EventTrigger existing = go.GetComponent<EventTrigger>();
-                if (existing != null) UnityEngine.Object.DestroyImmediate(existing);
-
-                Text t = go.GetComponent<Text>();
-                t.text = "";
-                t.raycastTarget = true;
-                AddMouseEvents(go, i);
-                _itemTexts[i] = t;
-            }
+            // The redesigned panel uses the shared IMGUI theme; no invisible native click targets remain.
             return panel;
         }
 
-        static void AddMouseEvents(GameObject go, int itemIndex)
+        internal static bool Draw()
         {
-            EventTrigger trigger = go.AddComponent<EventTrigger>();
-
-            var hoverEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerEnter };
-            hoverEntry.callback.AddListener((_) =>
+            if (!_netPanelActive || _ts == null) return false;
+            DuoTheme.Begin("Play together", Plugin.UsingSteam ? "A shared run, connected through Steam Relay." : "Connect directly to your friend's game.", 600);
+            float w = DuoTheme.Width, h = DuoTheme.Height, left = (w - 112) * 0.51f, rightX = left + 76;
+            DuoTheme.Label(new Rect(w - 170, 33, 134, 30), "ESC  BACK", 14, DuoTheme.Muted);
+            DuoTheme.Label(new Rect(36, 148, left, 30), "Start your session", 22);
+            DrawAction(0, new Rect(36, 196, left, 56), HostAction, !_editingIp);
+            string next = Idle ? "Create a lobby, then invite your friend." : CanStart ? "Both connected. Start the run here."
+                : NetManager.IsHost ? "Share the lobby ID. Start when your friend joins." : "Your host starts the run. You will follow automatically.";
+            DuoTheme.Label(new Rect(38, 258, left - 4, 46), next, 14, DuoTheme.Muted, true);
+            if (_editingIp)
             {
-                if (_editingIp || !_items[itemIndex].Selectable() || _netIndex == itemIndex) return;
-                _netIndex = itemIndex;
-                SoundManager.PlayAudio("MenuMove");
-                RefreshNetPanel();
-            });
-            trigger.triggers.Add(hoverEntry);
-
-            var clickEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerClick };
-            clickEntry.callback.AddListener((_) =>
+                var input = new Rect(36, 306, left, 50);
+                DuoTheme.Frame(input, DuoTheme.Panel, DuoTheme.Gold, 2);
+                string text = _ipBuffer.Length == 0 ? (Plugin.UsingSteam ? "Paste lobby ID" : "Enter host IP") : _ipBuffer;
+                if (_ipBuffer.Length > 0 && (int)(Time.realtimeSinceStartup * 2) % 2 == 0) text += "|";
+                DuoTheme.Label(new Rect(input.x + 14, input.y, input.width - 28, input.height), text, 18, _ipBuffer.Length == 0 ? DuoTheme.Muted : DuoTheme.Ink);
+                DrawAction(1, new Rect(36, 367, left * 0.53f, 48), "Connect", true);
+                if (DuoTheme.Button(new Rect(48 + left * 0.53f, 367, left * 0.47f - 12, 48), "Paste ID")) PasteCode();
+                DuoTheme.Label(new Rect(38, 423, left, 30), "Ctrl+V to paste. Enter to connect.", 14, DuoTheme.Muted);
+            }
+            else
             {
-                if (_editingIp || !_items[itemIndex].Selectable()) return;
-                _netIndex = itemIndex;
-                Confirm();
-            });
-            trigger.triggers.Add(clickEntry);
+                if (Idle) DrawAction(1, new Rect(36, 320, left, 56), "Join a friend");
+                DuoTheme.Label(new Rect(38, Idle ? 382 : 324, left - 4, 76), Idle
+                    ? (Plugin.UsingSteam ? "Accept a Steam invite or enter a lobby ID." : "Enter the host's IP address.")
+                    : "Device setup: choose only your keyboard and gamepad on this PC. Your friend sets up their own PC.", 14, DuoTheme.Muted, true);
+            }
+            DuoTheme.Fill(new Rect(rightX - 20, 148, 1, h - 262), DuoTheme.Line);
+            bool connected = NetManager.IsConnected;
+            bool failed = Idle && SteamTransport.Status.Length > 0 && SteamTransport.Status != "Steam session ended";
+            string status = connected ? "Connected" : failed ? "Connection unavailable" : NetManager.State == ConnectionState.Hosting ? "Waiting for a friend"
+                : NetManager.State == ConnectionState.Connecting ? "Connecting..." : "Not connected";
+            Color tone = connected ? DuoTheme.Mint : failed ? DuoTheme.Error : Idle ? DuoTheme.Muted : DuoTheme.Gold;
+            DuoTheme.Label(new Rect(rightX, 148, w - rightX - 36, 30), "Connection", 22);
+            DuoTheme.Fill(new Rect(rightX, 216, 6, 6), tone);
+            DuoTheme.Label(new Rect(rightX + 16, 192, w - rightX - 52, 48), status, 18, tone, true);
+            if (SteamTransport.LobbyId.Length > 0)
+            {
+                DuoTheme.Label(new Rect(rightX, 258, w - rightX - 36, 24), "LOBBY ID", 14, DuoTheme.Muted);
+                DuoTheme.Code(new Rect(rightX, 288, w - rightX - 36, 40), SteamTransport.LobbyId);
+                float buttonW = (w - rightX - 48) / 2;
+                DrawAction(3, new Rect(rightX, 350, buttonW, 46), "Invite");
+                DrawAction(4, new Rect(rightX + buttonW + 12, 350, buttonW, 46), "Copy ID");
+                if (SteamInvites.Message.Length > 0) DuoTheme.Label(new Rect(rightX, 406, w - rightX - 36, 70), SteamInvites.Message, 14, DuoTheme.Muted, true);
+            }
+            else
+            {
+                string detail = SteamTransport.Status.Length > 0 ? SteamTransport.Status
+                    : "Both players need Steam and this mod. No port forwarding is required.";
+                DuoTheme.Label(new Rect(rightX, 254, w - rightX - 36, 140), detail, 18, DuoTheme.Muted, true);
+            }
+            DuoTheme.Fill(new Rect(34, h - 104, w - 68, 1), DuoTheme.Line);
+            DrawAction(2, new Rect(36, h - 74, 190, 44), "Device setup");
+            if (!Idle) DrawAction(6, new Rect(244, h - 74, 160, 44), "Leave lobby");
+            DrawAction(5, new Rect(w - 176, h - 74, 140, 44), "Back");
+            DuoTheme.End();
+            return true;
+        }
+        private static void DrawAction(int index, Rect rect, string label, bool primary = false)
+        {
+            if (!DuoTheme.Button(rect, label, _netIndex == index, _items[index].Selectable(), primary)) return;
+            _netIndex = index; Confirm();
+        }
+        private static void PasteCode()
+        {
+            string pasted = GUIUtility.systemCopyBuffer.Trim();
+            bool valid = pasted.Length > 0 && pasted.Length <= MaxIpLen;
+            foreach (char c in pasted) if (!IsIpChar(c)) valid = false;
+            if (valid) _ipBuffer = pasted;
         }
 
         // ── ConfirmMenuOption prefix: handle index 5 (Online) and 6 (Exit) ──
@@ -198,15 +226,20 @@ namespace WolMultiplayer
         [HarmonyPostfix]
         static void AllowMultiplayerPostfix(ref bool __result)
         {
-            if (!__result && NetManager.IsConnected) __result = true;
+            if (!__result && (NetManager.IsConnected || Devices.AssignedInput.Enabled)) __result = true;
         }
 
         [HarmonyPatch("ConfirmMenuOption")]
         [HarmonyPrefix]
         static bool ConfirmMenuOptionPrefix(TitleScreen __instance)
         {
+            if (Devices.AssignedInput.PanelOpen) return false;
             if (__instance.currentState != TitleScreen.TitleScreenState.Menu) return true;
             int idx = __instance.currentMenuIndex;
+            if (NetManager.IsConnected && !NetManager.IsHost && idx <= 2)
+            { OpenNetPanel(__instance); return false; }
+            if (NetManager.IsConnected && NetManager.IsHost && idx <= 2)
+            { TryStartRun(); return false; }
             if (idx == 5) { SoundManager.PlayConfirmAudio(); OpenNetPanel(__instance); return false; }
             if (idx == 6) { SoundManager.PlayConfirmAudio(); GameController.Quit(); return false; }
             return true;
@@ -218,16 +251,10 @@ namespace WolMultiplayer
         [HarmonyPrefix]
         static bool HandleNavigationPrefix(TitleScreen __instance)
         {
+            if (Devices.AssignedInput.PanelOpen) return false;
             if (!_netPanelActive) return true;
 
             if (_editingIp) { HandleIpEditing(); RefreshNetPanel(); return false; }
-
-            if (NetManager.State == ConnectionState.Connected)
-            {
-                CloseNetPanel(__instance, disconnect: false);
-                GameUI.BroadcastNoticeMessage("Connected! Select Two Players to start.");
-                return false;
-            }
 
             RefreshNetPanel();
 
@@ -235,10 +262,9 @@ namespace WolMultiplayer
             else if (InputController.GetAnyDeviceDirection(InputDirection.Up)) MoveSelection(-1);
 
             if (InputController.GetAnyDeviceButtonDown("Confirm") != null) Confirm();
-            else if (InputController.GetAnyDeviceButtonDown("Cancel") != null)
+            else if (Input.GetKeyDown(KeyCode.Escape) || InputController.GetAnyDeviceButtonDown("Cancel") != null)
             {
-                if (Idle) CloseNetPanel(__instance);
-                else      NetManager.Disconnect();
+                CloseNetPanel(__instance, disconnect: false);
             }
             return false;
         }
@@ -248,6 +274,7 @@ namespace WolMultiplayer
         static void BeginIpEdit()
         {
             if (!Idle) return;
+            _netIndex = 1;
             _editingIp = true;
             _ipBuffer  = HostIP;
             SoundManager.PlayConfirmAudio();
@@ -255,6 +282,10 @@ namespace WolMultiplayer
 
         static void HandleIpEditing()
         {
+            if (Input.GetKeyDown(KeyCode.V) && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)))
+            {
+                PasteCode();
+            }
             foreach (char c in Input.inputString)
             {
                 if (c == '\b') { if (_ipBuffer.Length > 0) _ipBuffer = _ipBuffer.Substring(0, _ipBuffer.Length - 1); }
@@ -263,7 +294,7 @@ namespace WolMultiplayer
             }
 
             if (InputController.GetAnyDeviceButtonDown("Confirm") != null) CommitIp();
-            else if (InputController.GetAnyDeviceButtonDown("Cancel") != null)
+            else if (Input.GetKeyDown(KeyCode.Escape) || InputController.GetAnyDeviceButtonDown("Cancel") != null)
             {
                 _editingIp = false; // discard
                 SoundManager.PlayAudio("MenuMove");
@@ -275,13 +306,17 @@ namespace WolMultiplayer
 
         static void CommitIp()
         {
-            _editingIp = false;
             string v = _ipBuffer.Trim();
-            if (v.Length == 0) return; // empty → treat as cancel, stay in menu
-            if (Plugin.HostIP != null) Plugin.HostIP.Value = v; // persisted to config
+            if (v.Length == 0) { _editingIp = false; return; }
+            ulong lobby;
+            if (Plugin.UsingSteam && (!ulong.TryParse(v, out lobby) || lobby == 0))
+            { SteamTransport.Status = "Enter a numeric Steam lobby ID"; return; }
+            _editingIp = false;
+            if (Plugin.UsingSteam) Plugin.SteamLobby.Value = v;
+            else if (Plugin.HostIP != null) Plugin.HostIP.Value = v;
             SoundManager.PlayConfirmAudio();
             NetManager.StartClient(v);          // connect to the entered host
-            _netIndex = _items.Count - 1;       // focus Cancel while connecting
+            _netIndex = 5;                     // Back preserves the connection while waiting.
         }
 
         // ── Navigation / confirm over the item list ──────────────────────────
@@ -304,7 +339,7 @@ namespace WolMultiplayer
             item.OnConfirm();
             // Snap focus to the always-available last item (Back/Cancel) after a
             // state-changing action (host/join) so the selection stays valid.
-            if (!Idle) _netIndex = _items.Count - 1;
+            if (!Idle) _netIndex = CanStart ? 0 : 5;
             RefreshNetPanel();
         }
 
@@ -324,6 +359,33 @@ namespace WolMultiplayer
 
             _netPanel.SetActive(true);
             RefreshNetPanel();
+        }
+
+        internal static void ShowConnectionPanel()
+        {
+            if (_ts == null || LoadingScreen.loading) return;
+            _ts.currentState = TitleScreen.TitleScreenState.Menu;
+            if (!_netPanelActive) OpenNetPanel(_ts);
+        }
+
+        internal static bool TryStartRun()
+        {
+            if (!CanStart || _ts == null || LoadingScreen.loading) return false;
+            if (!SessionProgress.SendHostNow()) return false;
+            if (Devices.AssignedInput.Enabled && Devices.AssignedInput.DeviceCount(Devices.AssignedInput.SystemSlot) == 0)
+            { Devices.AssignedInput.PanelOpen = true; return false; }
+            CloseNetPanel(_ts, disconnect: false);
+            GameController.coopOn = true;
+            _ts.StartGame(loadPvP: false);
+            Plugin.Log.LogInfo("[Lobby] Host started cooperative run; guest follows scene relay");
+            return true;
+        }
+
+        internal static void Tick()
+        {
+            if (_ts == null) { _netPanelActive = false; return; }
+            if (_netPanelActive && CanStart && !_couldStart) _netIndex = 0;
+            _couldStart = CanStart;
         }
 
         static void CloseNetPanel(TitleScreen ts, bool disconnect = true)
@@ -353,14 +415,7 @@ namespace WolMultiplayer
                     if (_items[i].Selectable()) { _netIndex = i; break; }
             }
 
-            for (int i = 0; i < _items.Count; i++)
-            {
-                _itemTexts[i].text = _items[i].Label();
-                bool selected = i == _netIndex && _items[i].Selectable();
-                _itemTexts[i].color = selected ? Globals.uiSelectedColor : Globals.uiNotSelectedColor;
-                _itemTexts[i].fontSize = TextManager.GetAdjustedFontSize(
-                    selected ? _enabledFontSize : _disabledFontSize);
-            }
+
         }
     }
 }

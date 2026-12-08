@@ -33,6 +33,8 @@ namespace WolMultiplayer
         private static Source SourceOf(ChaosInputDevice dev, out int slot)
         {
             slot = dev.playerID;
+            if (Devices.AssignedInput.Handles(slot))
+                dev.inputScheme = Devices.AssignedInput.LastWasPad(slot) ? ChaosInputDevice.InputScheme.Gamepad : ChaosInputDevice.InputScheme.Keyboard;
 #if DEBUG
             // Scripted-input routing (repair R1): while a test scenario feeds
             // scripted bytes, the OWNING instance's device answers from the
@@ -85,7 +87,11 @@ namespace WolMultiplayer
         {
             int slot;
             var src = SourceOf(__instance, out slot);
-            if (src == Source.Original) return true;
+            if (src == Source.Original)
+            {
+                if (!Devices.AssignedInput.Handles(slot)) return true;
+                __result = Devices.AssignedInput.Button(slot, buttonName).Down; return false;
+            }
 
 #if DEBUG
             if (src == Source.Local && InputCapture.ScriptedActive)
@@ -112,6 +118,7 @@ namespace WolMultiplayer
                 // NPC dialogs via UpdatePrefix) suppress foreign execution.
                 if (src == Source.Remote)
                 {
+                    if ((NpcOwnershipPatch.NpcScope || NpcOwnershipPatch.SkillStoreScope) && NetManager.IsHost) { __result = false; return false; }
 #if DEBUG
                     WolMultiplayer.AutoTest.CoverageProbe.Hit("F7.inject.remote-world-action");
 #endif
@@ -136,7 +143,11 @@ namespace WolMultiplayer
         {
             int slot;
             var src = SourceOf(__instance, out slot);
-            if (src == Source.Original) return true;
+            if (src == Source.Original)
+            {
+                if (!Devices.AssignedInput.Handles(slot)) return true;
+                __result = Devices.AssignedInput.Button(slot, buttonName).Up; return false;
+            }
 
 #if DEBUG
             if (src == Source.Local && InputCapture.ScriptedActive)
@@ -170,7 +181,11 @@ namespace WolMultiplayer
         {
             int slot;
             var src = SourceOf(__instance, out slot);
-            if (src == Source.Original) return true;
+            if (src == Source.Original)
+            {
+                if (!Devices.AssignedInput.Handles(slot)) return true;
+                __result = Devices.AssignedInput.Button(slot, buttonName).Held; return false;
+            }
 
 #if DEBUG
             if (src == Source.Local && InputCapture.ScriptedActive)
@@ -204,7 +219,11 @@ namespace WolMultiplayer
         {
             int slot;
             var src = SourceOf(__instance, out slot);
-            if (src == Source.Original) return true;
+            if (src == Source.Original)
+            {
+                if (!Devices.AssignedInput.Handles(slot)) return true;
+                __result = Devices.AssignedInput.Move(slot); return false;
+            }
 
 #if DEBUG
             if (src == Source.Local && InputCapture.ScriptedActive)
@@ -227,7 +246,9 @@ namespace WolMultiplayer
         {
             int slot;
             var src = SourceOf(__instance, out slot);
-            if (src == Source.Original) return true;      // host human / unset devices: vanilla aim
+            if (src == Source.Original && Devices.AssignedInput.Handles(slot))
+            { __result = Devices.AssignedInput.Aim(slot); return false; }
+            if (src == Source.Original) return true;
 #if DEBUG
             if (src == Source.Local && InputCapture.ScriptedActive)
             {
@@ -240,10 +261,48 @@ namespace WolMultiplayer
                 return false;
             }
 #endif
-            if (src == Source.Local) return true;         // own device: keyboard primary -> real mouse aim
+            if (src == Source.Local && Devices.AssignedInput.Handles(slot))
+            { __result = Devices.AssignedInput.Aim(slot); return false; }
+            if (src == Source.Local) return true;
 
             __result = NetManager.RemoteInputs[slot].AimVector;
             return false;
+        }
+
+        [HarmonyPatch(nameof(ChaosInputDevice.DirectionWasPressed))]
+        [HarmonyPrefix]
+        static bool DirectionPrefix(ChaosInputDevice __instance, InputDirection givenDir, ref bool __result)
+        {
+            if (!Devices.AssignedInput.Handles(__instance.playerID)) return true;
+            __result = Devices.AssignedInput.Direction(__instance.playerID, givenDir); return false;
+        }
+
+        [HarmonyPatch("get_IsMouseAim")]
+        [HarmonyPrefix]
+        static bool MouseAimPrefix(ChaosInputDevice __instance, ref bool __result)
+        {
+            if (!Devices.AssignedInput.Handles(__instance.playerID) && !NetManager.IsConnected) return true;
+            __result = Devices.AssignedInput.NativeOnline && Devices.AssignedInput.Handles(__instance.playerID)
+                && !Devices.AssignedInput.LastWasPad(__instance.playerID) && GameDataManager.gameSettings.inputSettings.useMouseAim;
+            return false;
+        }
+
+        [HarmonyPatch("get_IsMouseDash")]
+        [HarmonyPrefix]
+        static bool MouseDashPrefix(ChaosInputDevice __instance, ref bool __result)
+        {
+            if (!Devices.AssignedInput.Handles(__instance.playerID) && !NetManager.IsConnected) return true;
+            __result = false; return false;
+        }
+
+        [HarmonyPatch("get_controllerCount")]
+        [HarmonyPrefix]
+        static bool CountPrefix(ChaosInputDevice __instance, ref int __result)
+        {
+            if (Devices.AssignedInput.Handles(__instance.playerID))
+            { __result = Devices.AssignedInput.DeviceCount(__instance.playerID); return false; }
+            if (!NetManager.IsConnected || __instance.playerID < 0) return true;
+            __result = 1; return false;
         }
     }
 }

@@ -83,6 +83,7 @@ namespace WolMultiplayer.AutoTest
         private bool _midMarkerSent;
         private bool _endMarkerSent;
         private bool _gameStarted;
+        private float _lobbyPreviewAt = -1;
         private float _setupT0;
         private bool _relayRetried;
 
@@ -209,6 +210,7 @@ namespace WolMultiplayer.AutoTest
 
         private void TickBoot(float now)
         {
+            if (_host.ScenarioName == "duo-lobby-flow") TitleScreenPatch.ShowConnectionPanel();
             Plugin.Log.LogInfo($"[AUTOTEST] scenario={_host.ScenarioName} role={(_host.IsHostRole ? "host" : "client")} started");
             if (NetManager.State == ConnectionState.Idle)
             {
@@ -230,6 +232,12 @@ namespace WolMultiplayer.AutoTest
                 : NetManager.OwnSlot >= 1 && NetManager.IsConnected;
             if (joined)
             {
+                if (_host.ScenarioName == "duo-lobby-flow" && !_host.IsHostRole)
+                {
+                    TitleScreenPatch.ShowConnectionPanel();
+                    if (TitleScreenPatch.TryStartRun()) { _host.Fail("guest-start", "Guest started host run"); _host.Finish(); return; }
+                    _host.Pass("guest-waits", "Connected guest cannot start and waits for host scene relay");
+                }
                 _host.Pass("joined", _host.IsHostRole
                     ? $"{NetManager.PeerSlotCount}/1 clients slotted"
                     : $"slot {NetManager.OwnSlot}");
@@ -253,6 +261,8 @@ namespace WolMultiplayer.AutoTest
             bool ready = BothWizardsReady(scripts) && !LoadingScreen.loading;
             if (ready)
             {
+                if (_host.ScenarioName == "duo-lobby-flow" && TitleScreenPatch.PanelActive)
+                { _host.Fail("lobby-overlay", "Lobby overlay persisted in the world"); _host.Finish(); return; }
                 _host.Pass("puppets-ready", $"slots present in {Application.loadedLevelName}");
                 EnterPhase(Phase.DrivePending, now);
                 return;
@@ -350,8 +360,28 @@ namespace WolMultiplayer.AutoTest
             {
                 var ts = Object.FindObjectOfType<TitleScreen>();
                 if (ts == null) return;
-                GameController.coopOn = true;              // exactly what "Two Players" does...
-                ts.StartGame(loadPvP: false);              // ...minus the local-controller gate
+                if (_host.ScenarioName == "duo-lobby-flow")
+                {
+                    TitleScreenPatch.ShowConnectionPanel();
+                    if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-wol-ui-capture") >= 0)
+                    {
+                        if (_lobbyPreviewAt < 0)
+                        {
+                            _lobbyPreviewAt = now;
+                            Application.CaptureScreenshot(System.IO.Path.Combine(BepInEx.Paths.GameRootPath, "lobby-connected.png"));
+                            return;
+                        }
+                        if (now - _lobbyPreviewAt < 2) return;
+                    }
+                    if (!TitleScreenPatch.TryStartRun()) { _host.Fail("lobby-start", "Connected host could not start through lobby action"); _host.Finish(); return; }
+                    if (TitleScreenPatch.PanelActive) { _host.Fail("lobby-close", "Host panel remained open after start"); _host.Finish(); return; }
+                    _host.Pass("lobby-start", "Connected host started using the lobby Start run action");
+                }
+                else
+                {
+                    GameController.coopOn = true;
+                    ts.StartGame(loadPvP: false);
+                }
                 _gameStarted = true;
                 _setupT0 = now;
                 _host.Pass("game-start-triggered", "TitleScreen.StartGame + coopOn (real title-menu action)");

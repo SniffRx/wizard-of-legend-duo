@@ -57,7 +57,62 @@ namespace WolMultiplayer.AutoTest
             CoverageProbe.Role = _isHostRole ? "host" : "client";
             switch (scenario)
             {
+                case "local-duo-input":
+                    _scenarioImpl = new LocalDuoInputProof(this);
+                    break;
+                case "network-duo-input":
+                    _scenarioImpl = new NetworkDuoInputProof(this);
+                    break;
+                case "session-contract":
+                case "shop-contract":
+                    _scenarioImpl = new SessionContractProof(this);
+                    break;
+                case "relic-contract":
+                    _scenarioImpl = new RelicContractProof(this);
+                    break;
+                case "economy-motion":
+                    _scenarioImpl = new EconomyMotionProof(this);
+                    break;
+                case "field-tab":
+                case "field-warp":
+                case "field-warp-area":
+                case "field-rebase":
+                case "field-portal":
+                    _scenarioImpl = new FieldRegressionProof(this);
+                    break;
+                case "field-combat":
+                    _scenarioImpl = new FieldCombatProof(this);
+                    break;
+                case "field-boss":
+                    _scenarioImpl = new FieldBossProof(this);
+                    break;
+                case "field-boss-battle":
+                case "field-boss-reward":
+                case "field-boss-reconnect":
+                case "field-boss-duel":
+                case "field-boss-pickup":
+                    _scenarioImpl = new FieldBossBattleProof(this);
+                    break;
+                case "combat-latency":
+                    _scenarioImpl = new CombatLatencyProof(this);
+                    break;
+                case "dash-hazard":
+                case "dash-native-control":
+                case "dash-floor-control":
+                case "dash-floor-hazard":
+                    _scenarioImpl = new DashHazardProof(this);
+                    break;
+                case "duo-ui-preview":
+                case "duo-ui-online":
+                case "duo-ui-join":
+                case "duo-ui-host":
+                case "duo-ui-navigation":
+                case "duo-ui-session":
+                case "duo-ui-online-controls":
+                    _scenarioImpl = new DuoUiProof(this);
+                    break;
                 case "coop-move-smoke":
+                case "duo-lobby-flow":
                     _scenarioImpl = new CoopMoveSmoke(this);
                     break;
                 case "coop-hub-3":

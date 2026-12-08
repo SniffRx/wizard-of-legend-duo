@@ -19,6 +19,9 @@ namespace WolMultiplayer
     {
         // Accumulated within a frame, flushed in Plugin.LateUpdate.
         private static readonly InputState frameState = new InputState();
+        private static float _nextSend;
+        private static uint _sequence, _lastEdge;
+        internal static void ResetNetwork() { _nextSend = 0; _sequence = _lastEdge = 0; }
 
         // ── SCRIPTED INPUT (AutoTest only) ────────────────────────────────────
         // When a test scenario sets this provider, capture reads FROM IT instead
@@ -105,17 +108,11 @@ namespace WolMultiplayer
         // assignedSkills is a 6-slot array → actions Skill0..Skill5 (basic, dash,
         // arcana, signature all live here). Everything else (Menu, Cancel, EquipMenu)
         // is UI: answered locally, never relayed.
-        internal static readonly string[] GameplayActions =
-        {
-            "Skill0", "Skill1", "Skill2", "Skill3", "Skill4", "Skill5",
-            "Interact", "Confirm"
-        };
+        internal static readonly string[] GameplayActions = Network.GameplayActions.Names;
 
         internal static bool IsGameplayAction(string name)
         {
-            for (int i = 0; i < GameplayActions.Length; i++)
-                if (GameplayActions[i] == name) return true;
-            return false;
+            return Network.GameplayActions.Contains(name);
         }
 
         // ── Any-device reads over all three Rewired players (Player0/Player1/Sys) ──
@@ -139,6 +136,7 @@ namespace WolMultiplayer
                 return ScriptedButtonDown(action);
             }
 #endif
+            if (WolMultiplayer.Devices.AssignedInput.Handles(LocalSlot)) return WolMultiplayer.Devices.AssignedInput.Button(LocalSlot, action).Down;
             if (!Rewired.ReInput.isReady) return false;
             foreach (var rp in InputController.Players)
                 if (rp != null && rp.GetButtonDown(action)) return true;
@@ -154,6 +152,7 @@ namespace WolMultiplayer
                 return ScriptedButtonUp(action);
             }
 #endif
+            if (WolMultiplayer.Devices.AssignedInput.Handles(LocalSlot)) return WolMultiplayer.Devices.AssignedInput.Button(LocalSlot, action).Up;
             if (!Rewired.ReInput.isReady) return false;
             foreach (var rp in InputController.Players)
                 if (rp != null && rp.GetButtonUp(action)) return true;
@@ -169,6 +168,7 @@ namespace WolMultiplayer
                 return ScriptedHeld(action);
             }
 #endif
+            if (WolMultiplayer.Devices.AssignedInput.Handles(LocalSlot)) return WolMultiplayer.Devices.AssignedInput.Button(LocalSlot, action).Held;
             if (!Rewired.ReInput.isReady) return false;
             foreach (var rp in InputController.Players)
                 if (rp != null && rp.GetButton(action)) return true;
@@ -184,6 +184,7 @@ namespace WolMultiplayer
                 return ScriptedMoveVector;
             }
 #endif
+            if (WolMultiplayer.Devices.AssignedInput.Handles(LocalSlot)) return WolMultiplayer.Devices.AssignedInput.Move(LocalSlot);
             if (!Rewired.ReInput.isReady) return Vector2.zero;
             Vector2 move = Vector2.zero;
             foreach (var rp in InputController.Players)
@@ -226,6 +227,7 @@ namespace WolMultiplayer
         // injector uses to answer world-actions (Interact) locally while in UI focus.
         internal static bool OwnPlayerInMenu()
         {
+            if (Devices.AssignedInput.PanelOpen || UI.SessionPanel.Expanded) return true;
             // Pause menu open on THIS instance -> treat as in-menu (local-only pause;
             // navigation input must not drive the remote copy of the player).
             if (GameUI.pauseMenu != null && GameUI.pauseMenu.paused) return true;
@@ -294,7 +296,16 @@ namespace WolMultiplayer
 #if DEBUG
             CoverageProbe.Hit("F1.relay.slot-stamped");
 #endif
-            NetManager.SendInput(frameState);
+            bool edge = frameState.PressedButtons.Count != 0 || frameState.ReleasedButtons.Count != 0;
+            if (edge || Time.unscaledTime >= _nextSend)
+            {
+                _nextSend = Time.unscaledTime + 1f / 60f;
+                frameState.Sequence = ++_sequence;
+                if (edge) _lastEdge = frameState.Sequence;
+                frameState.LastEdge = _lastEdge;
+                PlayerStateSync.RecordPrediction(frameState.Sequence, scripts[localId]);
+                NetManager.SendInput(frameState);
+            }
             frameState.PressedButtons.Clear();
             frameState.ReleasedButtons.Clear();
             frameState.HeldButtons.Clear();

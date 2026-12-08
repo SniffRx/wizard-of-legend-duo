@@ -13,6 +13,9 @@ namespace WolMultiplayer.Network
         // now relays inputs for up to 3 clients, and each client needs every OTHER
         // player's stream for its puppets.
         public byte Slot;
+        public uint Sequence;
+        public uint LastEdge;
+        internal bool ReadyAfter(uint replayedEdge) => LastEdge <= replayedEdge;
         public Vector2 MoveVector;
         // Real aim (mouse-aware) — attacks fire toward this. Approximating aim
         // with MoveVector made stationary attacks fire in a garbage direction.
@@ -37,6 +40,8 @@ namespace WolMultiplayer.Network
             WriteSet(w, HeldButtons);
             WriteSet(w, PressedButtons);
             WriteSet(w, ReleasedButtons);
+            w.Write(Sequence);
+            w.Write(LastEdge);
 
             return ms.ToArray();
         }
@@ -53,8 +58,15 @@ namespace WolMultiplayer.Network
             state.HeldButtons = ReadSet(r);
             state.PressedButtons = ReadSet(r);
             state.ReleasedButtons = ReadSet(r);
+            state.Sequence = r.ReadUInt32();
+            state.LastEdge = r.ReadUInt32();
+            if (state.LastEdge > state.Sequence) throw new System.IO.InvalidDataException("Invalid input edge dependency");
+            if (ms.Position != ms.Length || !ValidVector(state.MoveVector) || !ValidVector(state.AimVector))
+                throw new System.IO.InvalidDataException("Invalid input vector or trailing input bytes");
             return state;
         }
+        private static bool ValidVector(Vector2 v) => !float.IsNaN(v.x) && !float.IsNaN(v.y)
+            && !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && v.sqrMagnitude <= 1.01f;
 
         private static void WriteSet(System.IO.BinaryWriter w, HashSet<string> set)
         {
@@ -72,7 +84,11 @@ namespace WolMultiplayer.Network
                 throw new System.IO.InvalidDataException($"InputState button-set count out of range: {count}");
             var set = new HashSet<string>();
             for (int i = 0; i < count; i++)
-                set.Add(r.ReadString());
+            {
+                string action = r.ReadString();
+                if (!GameplayActions.Contains(action)) throw new System.IO.InvalidDataException("Unknown gameplay action");
+                set.Add(action);
+            }
             return set;
         }
     }

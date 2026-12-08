@@ -39,6 +39,14 @@ namespace WolMultiplayer.Network
                                // Empty payload; deterministic synchronized drive
                                // windows (replaces the client +26s timing fallback).
         Leave          = 0x1A,
+        SessionProgress = 0x1C, // host -> client: bounded progress snapshot, memory only on guest
+        WalletState = 0x1D, // host -> client: absolute shared balances
+        ShopState = 0x1E,
+        ShopBuyRequest = 0x1F,
+        InputMotion = 0x20,
+        RoomState = 0x21,
+        BossStage = 0x22,
+        WorldRewards = 0x23,
         EntitySpawn    = 0x1B, // c->h (F2-HOTFIX wave 3): DELIBERATE exit goodbye —
                                // sent immediately before a planned link teardown
                                // (app quit / scenario finish). Lets the host log
@@ -67,7 +75,7 @@ namespace WolMultiplayer.Network
         // never serves the bundle → a rejoining peer hangs in the menu
         // silently; an older client loses SpawnData to its stale first-life
         // latch) — mismatched peers now reject cleanly instead.
-        public const ushort ProtocolVersion = 7;
+            public const ushort ProtocolVersion = 15;
         public const int MaxSlots = 4;
 
         private static bool _peerValidated;
@@ -91,7 +99,17 @@ namespace WolMultiplayer.Network
 
         private static void ReleaseSlot(int connId)
         {
-            lock (_peerLock) { _peerSlot.Remove(connId); }
+            int slot;
+            lock (_peerLock) { if (!_peerSlot.TryGetValue(connId, out slot)) return; _peerSlot.Remove(connId); }
+            Monitor.Enter(inputLock);
+            try
+            {
+                RemoteInputs[slot] = new InputState(); PendingInputs[slot] = null; ReplayedEdges[slot] = 0;
+                var retained = new Queue<EdgeFrame>();
+                while (incomingEdges.Count > 0) { var edge = incomingEdges.Dequeue(); if (edge.Slot != slot) retained.Enqueue(edge); }
+                while (retained.Count > 0) incomingEdges.Enqueue(retained.Dequeue());
+            }
+            finally { Monitor.Exit(inputLock); }
         }
 
         private static readonly object _peerLock = new object();
@@ -286,6 +304,9 @@ namespace WolMultiplayer.Network
         // Set on the net thread when the host broadcasts DriveGo (F2 AutoTest
         // rendezvous); consumed on the main thread by the scenario tick.
         public static bool PendingDriveGo { get; private set; }
+#if DEBUG
+        internal static byte[] DebugDrivePayload = new byte[0];
+#endif
         public static void ConsumeDriveGo() => PendingDriveGo = false;
 
         // Queued PvP skill drops (order matters; multiple can arrive between frames).
@@ -387,13 +408,16 @@ namespace WolMultiplayer.Network
         // is latest-wins directly on RemoteInput.
         private sealed class EdgeFrame
         {
+            public readonly InputState State;
             public readonly int Slot;
             public readonly HashSet<string> Pressed;
             public readonly HashSet<string> Released;
-            public EdgeFrame(int slot, HashSet<string> pressed, HashSet<string> released)
-            { Slot = slot; Pressed = pressed; Released = released; }
+            public EdgeFrame(InputState state)
+            { State = state; Slot = state.Slot; Pressed = state.PressedButtons; Released = state.ReleasedButtons; }
         }
         private static readonly Queue<EdgeFrame> incomingEdges = new Queue<EdgeFrame>();
+        private static readonly InputState?[] PendingInputs = new InputState?[MaxSlots];
+        private static readonly uint[] ReplayedEdges = new uint[MaxSlots];
         // Bounds added latency under sustained client-faster-than-host: drop oldest
         // edge beyond this (~130ms at 60fps) rather than lag unboundedly.
         private const int MaxQueuedEdgeFrames = 8;
@@ -408,17 +432,19 @@ namespace WolMultiplayer.Network
         // implement ITransport, so nothing above this method changes.
         private static ITransport CreateTransport()
         {
-            UsingUdp = Plugin.UseUdp != null && Plugin.UseUdp.Value;
-            ITransport t = UsingUdp ? new UdpTransport() : (ITransport)new TcpTransport();
+            UsingUdp = !Plugin.UsingSteam && Plugin.UseUdp != null && Plugin.UseUdp.Value;
+            ITransport t = Plugin.UsingSteam ? (ITransport)new SteamTransport() : UsingUdp ? new UdpTransport() : (ITransport)new TcpTransport();
             t.OnPeerConnected    = OnPeerConnected;
             t.OnPeerDisconnected = OnPeerDisconnectedConn;
             t.OnConnectFailed    = OnTransportConnectFailed;
             t.OnMessage          = DispatchMsg;
             var udp = t as UdpTransport;
             if (udp != null) udp.IsOrderlyLeave = IsOrderlyLeave; // teardown grace
-            Plugin.Log.LogInfo($"[Net] Transport = {(UsingUdp ? "UDP (LiteNetLib)" : "TCP")}");
+            Plugin.Log.LogInfo($"[Net] Transport = {(Plugin.UsingSteam ? "Steam Relay" : UsingUdp ? "UDP (LiteNetLib)" : "TCP")}");
             return t;
         }
+        internal static void PollTransport() { _transport?.Poll(); }
+        internal static void InviteSteamFriend() { SteamInvites.Invite(); }
 
         // F4-REPAIR (A3 hygiene): replacing _transport used to leak the old
         // instance's listener/dial threads, letting stale dials and Hellos race
@@ -456,7 +482,7 @@ namespace WolMultiplayer.Network
             State = ConnectionState.Connecting;
             StopStaleTransport();
             _transport = CreateTransport();
-            try { _transport.StartClient(hostIP, Port); }
+            try { SessionProgress.BeginGuest(); _transport.StartClient(hostIP, Port); }
             catch (Exception e)
             {
                 Plugin.Log.LogError($"[Net] StartClient failed: {e.Message}");
@@ -595,7 +621,8 @@ namespace WolMultiplayer.Network
         }
 
         public static void SendInput(InputState state) =>
-            SendMsg(MsgType.InputState, state.SerializeWithSlot());
+            SendMsg(state.PressedButtons.Count != 0 || state.ReleasedButtons.Count != 0
+                ? MsgType.InputState : MsgType.InputMotion, state.SerializeWithSlot());
 
         // Send a typed message to EVERY connected peer (callable from any thread).
         // The transport handles framing/reliability; delivery mode is chosen centrally.
@@ -626,6 +653,8 @@ namespace WolMultiplayer.Network
             switch (type)
             {
                 case MsgType.PlayerState:
+                case MsgType.InputMotion:
+                case MsgType.RoomState:
                 case MsgType.EnemyState:
                 case MsgType.Ping:
                 case MsgType.Pong:
@@ -645,6 +674,14 @@ namespace WolMultiplayer.Network
                 // release as its own GetButtonDown/Up edge).
                 for (int i = 0; i < MaxSlots; i++)
                 {
+                    var pending = PendingInputs[i];
+                    if (pending != null && pending.Sequence > RemoteInputs[i].Sequence && pending.ReadyAfter(ReplayedEdges[i]))
+                    {
+                        RemoteInputs[i].MoveVector = pending.MoveVector;
+                        RemoteInputs[i].AimVector = pending.AimVector;
+                        RemoteInputs[i].HeldButtons = pending.HeldButtons;
+                        RemoteInputs[i].Sequence = pending.Sequence;
+                    }
                     RemoteInputs[i].PressedButtons.Clear();
                     RemoteInputs[i].ReleasedButtons.Clear();
                 }
@@ -652,6 +689,11 @@ namespace WolMultiplayer.Network
                 {
                     var frame = incomingEdges.Dequeue();
                     var ri = RemoteInputs[frame.Slot];
+                    // A late reliable dash must use its own direction, not a newer
+                    // neutral motion packet which overtook it on the other channel.
+                    ri.MoveVector = frame.State.MoveVector; ri.AimVector = frame.State.AimVector;
+                    ri.HeldButtons = frame.State.HeldButtons; ri.Sequence = frame.State.Sequence;
+                    ReplayedEdges[frame.Slot] = frame.State.Sequence;
                     foreach (var b in frame.Pressed)  ri.PressedButtons.Add(b);
                     foreach (var b in frame.Released) ri.ReleasedButtons.Add(b);
                 }
@@ -664,6 +706,12 @@ namespace WolMultiplayer.Network
 
         public static void Disconnect()
         {
+            InputCapture.ResetNetwork(); PlayerStateSync.Reset(); CombatSync.Reset(); RoomStateSync.Reset(); BossStageSync.Reset(); WorldRewardSync.Reset();
+            System.Array.Clear(PendingInputs, 0, PendingInputs.Length);
+            System.Array.Clear(ReplayedEdges, 0, ReplayedEdges.Length);
+            SessionProgress.Disconnected();
+            SessionEconomy.Reset();
+            ShopSync.Reset();
             State = ConnectionState.Idle;
             IsHost = false;
             JoinRequested = false;
@@ -738,12 +786,26 @@ namespace WolMultiplayer.Network
 
         private static void DispatchMsg(int connId, MsgType type, byte[] data)
         {
+            // A transport connection does not grant ownership before the version/slot handshake.
+            if (IsHost && type != MsgType.Hello && type != MsgType.Ping && type != MsgType.Pong && type != MsgType.Leave)
+            {
+                int slot;
+                lock (_peerLock) { if (!_peerSlot.TryGetValue(connId, out slot) || slot <= 0) return; }
+                if (type != MsgType.InputState && type != MsgType.InputMotion && type != MsgType.PlayerConfig && type != MsgType.LootEvent && type != MsgType.PvpChoice && type != MsgType.ShopBuyRequest) return;
+                if ((type == MsgType.InputState || type == MsgType.InputMotion || type == MsgType.PlayerConfig || type == MsgType.ShopBuyRequest) && (data.Length == 0 || data[0] != slot)) return;
+                if (type == MsgType.LootEvent)
+                {
+                    if (data.Length < 2 || data[1] != slot) return;
+                    // Shared world wallets and shop results can only originate at host.
+                    if (data[0] == PickupSyncPatch.KindGold || data[0] == PickupSyncPatch.KindPlat
+                        || data[0] == PickupSyncPatch.KindStoreBuy || data[0] == PickupSyncPatch.KindParity) return;
+                }
+            }
             // Touch BEFORE handling so even a malformed message proves the link is
             // alive. Then guard the whole handler: a throw here used to propagate
             // into TcpTransport.ReadLoop's catch and kill a healthy connection as
             // an "unexpected drop" (and dropped the rest of a UDP poll batch).
-            if (IsHost) { lock (_peerLock) _lastRecvByConn[connId] = (int)clock.ElapsedMilliseconds; }
-            else _lastReceiveMs = (int)clock.ElapsedMilliseconds;
+            TouchPeer(connId);
             try
             {
                 HandleMsg(connId, type, data);
@@ -752,6 +814,11 @@ namespace WolMultiplayer.Network
             {
                 Plugin.Log.LogError($"[Net] Error handling msg 0x{(byte)type:X2} len={data.Length}: {e}");
             }
+        }
+        internal static void TouchPeer(int connId)
+        {
+            if (IsHost) { lock (_peerLock) _lastRecvByConn[connId] = (int)clock.ElapsedMilliseconds; }
+            else _lastReceiveMs = (int)clock.ElapsedMilliseconds;
         }
 
         private static void HandleMsg(int connId, MsgType type, byte[] data)
@@ -831,7 +898,9 @@ namespace WolMultiplayer.Network
                 {
                     // CLIENT: our slot assignment. From here we are fully joined.
                     if (IsHost || data.Length < 2) break;
-                    OwnSlot = BitConverter.ToUInt16(data, 0);
+                    int grantedSlot = BitConverter.ToUInt16(data, 0);
+                    if (grantedSlot < 1 || grantedSlot >= Plugin.MaxPlayersValue) { Disconnect(); break; }
+                    OwnSlot = grantedSlot;
                     _peerValidated = true;
                     // F4 steps 2+3: a Welcome starts a FRESH world-replay
                     // session. First-life latches must never consume the
@@ -880,6 +949,7 @@ namespace WolMultiplayer.Network
                     break;
                 }
                 case MsgType.InputState:
+                case MsgType.InputMotion:
                 {
                     var state = InputState.Deserialize(data); // [slot][payload]
                     int slot = state.Slot;
@@ -900,14 +970,12 @@ namespace WolMultiplayer.Network
                                             Plugin.FairnessInputDelay.Value && slot >= 1 &&
                                             _fairLastMs[slot] != 0 &&
                                             Environment.TickCount - _fairLastMs[slot] < 50;
-                        if (!fairnessHold)
+                        if (!fairnessHold && state.Sequence > ri.Sequence
+                            && (PendingInputs[slot] == null || state.Sequence > PendingInputs[slot]!.Sequence))
                         {
                             if (slot >= 1) _fairLastMs[slot] = Environment.TickCount;
-                            ri.MoveVector = state.MoveVector;
-                            ri.AimVector  = state.AimVector;
+                            PendingInputs[slot] = state;
                         }
-                        ri.HeldButtons = state.HeldButtons;
-                        ri.HeldButtons = state.HeldButtons;
                         // Queue this frame's edges only if it carries any — empty
                         // frames must not fill the queue and delay real edges behind
                         // them. One entry drained per host frame in FlushRemoteInput.
@@ -915,7 +983,7 @@ namespace WolMultiplayer.Network
                         {
                             if (incomingEdges.Count >= MaxQueuedEdgeFrames)
                                 incomingEdges.Dequeue(); // drop oldest, bound latency
-                            incomingEdges.Enqueue(new EdgeFrame(slot, state.PressedButtons, state.ReleasedButtons));
+                            incomingEdges.Enqueue(new EdgeFrame(state));
                         }
                     }
                     finally { Monitor.Exit(inputLock); }
@@ -952,6 +1020,15 @@ namespace WolMultiplayer.Network
                 case MsgType.PlayerState:
                     PendingPlayerState = data; // latest-wins, no log (60/s)
                     break;
+                case MsgType.RoomState:
+                    RoomStateSync.Receive(data);
+                    break;
+                case MsgType.BossStage:
+                    if (!IsHost) BossStageSync.Receive(data);
+                    break;
+                case MsgType.WorldRewards:
+                    if (!IsHost) WorldRewardSync.Receive(data);
+                    break;
                 case MsgType.PvpMode:
                     PendingPvpMode = data;
                     break;
@@ -977,6 +1054,9 @@ namespace WolMultiplayer.Network
                     finally { Monitor.Exit(lootEventQueue); }
                     break;
                 case MsgType.DriveGo:
+#if DEBUG
+                    DebugDrivePayload = data;
+#endif
                     if (!IsHost) PendingDriveGo = true;   // host-only broadcast; empty payload
                     break;
                 case MsgType.EntitySpawn:
@@ -1001,7 +1081,21 @@ namespace WolMultiplayer.Network
                 case MsgType.PlayerConfig:
                     PlayerConfigSync.OnReceived(data); // latest-wins per player, atomic ref writes
                     break;
+                case MsgType.SessionProgress:
+                    if (!IsHost) SessionProgress.Receive(data);
+                    break;
+                case MsgType.WalletState:
+                    if (!IsHost) SessionEconomy.Receive(data);
+                    break;
+                case MsgType.ShopState:
+                    if (!IsHost) ShopSync.Receive(data);
+                    break;
+                case MsgType.ShopBuyRequest:
+                    if (IsHost) ShopSync.ReceiveRequest(data);
+                    break;
                 case MsgType.RoomTransition:
+                    ClearPendingWorldData();
+                    ShopSync.SceneChanging();
                     PendingSceneName = Encoding.UTF8.GetString(data);
 #if DEBUG
                     System.Threading.Interlocked.Increment(ref DebugRoomTransitionArrivals);

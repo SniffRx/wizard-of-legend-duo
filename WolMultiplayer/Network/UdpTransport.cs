@@ -64,6 +64,9 @@ namespace WolMultiplayer.Network
 
         public void StartClient(string host, int port)
         {
+#if DEBUG
+            if (Plugin.DebugProxyPort.Value > 0) port = Plugin.DebugProxyPort.Value;
+#endif
             _isHost = false;
             SetupNet();
             if (!_net!.Start()) // ephemeral local port

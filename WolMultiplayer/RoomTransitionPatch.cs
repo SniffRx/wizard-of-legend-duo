@@ -23,6 +23,7 @@ namespace WolMultiplayer
             // Snapshot pvp flag + arena before every transition so the client has
             // them applied before it loads the relayed scene.
             PvpModePatch.SendPvpMode();
+            ShopSync.SceneChanging();
             NetManager.SendMsg(MsgType.RoomTransition, Encoding.UTF8.GetBytes(givenLevelName));
             Plugin.Log.LogInfo($"[Sync] RoomTransition sent: {givenLevelName}");
         }

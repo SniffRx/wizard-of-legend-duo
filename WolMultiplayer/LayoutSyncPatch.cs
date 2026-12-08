@@ -76,11 +76,8 @@ namespace WolMultiplayer
             // ── Client: suppress original and run replay ──────────────────────
             SpawnSync.ClientGenActive = true;
             SpawnSync.ClientLevelReady = false;
-            // F4 steps 2+3: world-replay pendings from an EARLIER floor lose
-            // validity at this boundary — drop them so a stale leftover can
-            // never be replayed onto the new floor. Join-bundle traffic for
-            // THIS floor always precedes the relayed load that got us here.
-            NetManager.ClearPendingWorldData();
+            // The ordered RoomTransition already cleared the previous world's data.
+            // New layout can arrive during scene loading and must survive StartGenerator.
             AccessTools.Field(typeof(LayoutGenerator), "currentMonobehaviour").SetValue(null, givenMono);
             AccessTools.Field(typeof(LayoutGenerator), "currentTileGrid").SetValue(null, tileGrid);
             LayoutGenerator.isGenerating = true;

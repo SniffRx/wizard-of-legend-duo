@@ -66,6 +66,8 @@ namespace WolMultiplayer
         internal const byte GrantItem = 1;
         internal const byte GrantSkill = 2;
         internal const byte GrantHealAll = 3;
+        internal const byte GrantSkillUnlock = 4;
+        internal const byte GrantRelicUnlock = 5;
 
         // HealthPowerup.healAmount is private and constant today (25); read it
         // so a game patch that scales it keeps syncing truthfully.
@@ -350,6 +352,9 @@ namespace WolMultiplayer
         // minus object/animation/sound channels.
         private static void ApplyGold(int value)
         {
+            // WalletState is the sole balance writer on guests. Replayed deltas may
+            // arrive after an absolute snapshot and must not credit the pickup twice.
+            if (NetManager.IsConnected && !NetManager.IsHost) { CoverageHit("F7.pickup.gold-apply"); return; }
             int debt = Player.goldDebtWallet != null ? Player.goldDebtWallet.balance : 0;
             if (debt > 0)
             {
@@ -373,6 +378,7 @@ namespace WolMultiplayer
 
         private static void ApplyPlat(int value)
         {
+            if (NetManager.IsConnected && !NetManager.IsHost) { CoverageHit("F7.pickup.plat-apply"); return; }
             GameController.levelPlat += value;
             GameController.totalPlat += value;
             if (Player.platWallet != null) Player.platWallet.Deposit(value);
@@ -552,7 +558,8 @@ namespace WolMultiplayer
                     return;
                 }
                 var player = players[playerID];
-                player.PickUpSkill(skillID, isSignature, isEmpowered);
+                // ConfigSync owns all six slots and stock. Replaying PickUpSkill after
+                // its snapshot can drop an already-owned skill and create phantom loot.
 
                 // Remove the matching local ground item (nearest to the player).
                 SkillDrop? best = null;

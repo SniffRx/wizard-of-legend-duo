@@ -1,193 +1,51 @@
-# Wizard of Legend Online Multiplayer
+# Wizard of Legend Duo
 
-Play **Wizard of Legend online with up to 4 players** - co-op runs through the dungeon, or
-free-for-all versus matches. The base game only supports two players on one screen; this mod
-lets friends join over the internet or your local network, each on their own computer.
+**Experimental, unfinished two-player co-op for Wizard of Legend. Issues and pull requests are welcome.**
 
-## Features
+A community fork of [SlightlyEpic's multiplayer mod](https://github.com/slightlyepic/wizard-of-legend-multiplayer-mod), extended with Steam Relay, paired input devices and host-authoritative session state. Developed with help from [Co-op Anything](https://github.com/cranebeaker/coop-anything) and Codex. The original authors' MIT license and attribution are preserved.
 
-- **Online co-op for 2-4 players** - explore the hub, change your loadout, run the dungeon,
-  share gold, relics and shop purchases, fight enemies together.
-- **Online versus for 2-4 players** - free-for-all rounds, last wizard standing wins, with win
-  counters for every player and a rematch option.
-- **Your own wizard** - every player keeps their own outfit and arcana from their own save.
-- **Join mid-game** - friends can join (or rejoin after a disconnect) while a session is running.
-- **Connection display** - your ping and signal strength are shown in the top-right corner.
+I am sharing this work before it is finished because it may already help someone, and because we can improve it together. Bug reports, Linux testing, documentation and small fixes are all useful contributions. You do not need to be a programmer to help.
 
-What's new in each version: see the [changelog](CHANGELOG.md).
+## Download and install
 
-## Before you start
+- [1.3.6 experimental release](https://github.com/SniffRx/wizard-of-legend-duo/releases/tag/v1.3.6-duo-preview) — the full package for a first installation.
+- [Windows installation and controls, Russian](docs/DUO.md).
+- [Linux through Proton, Russian](docs/PROTON.md) — a Bash installer is included; PowerShell is not required on Linux.
 
-- **Every player needs their own copy of Wizard of Legend** and must install this mod.
-- **Everyone must use the same version of the mod.** If versions differ, the game tells you
-  and refuses the connection.
-- **Back up your save first** (recommended). The mod adjusts save data to make room for 4
-  players. Save locations:
-  - Windows: `%USERPROFILE%\AppData\LocalLow\Contingent99\Wizard of Legend`
-  - macOS: `~/Library/Application Support/Contingent99/Wizard of Legend`
-  - Linux / Steam Deck (Proton): `steamapps/compatdata/445980/pfx/drive_c/users/steamuser/AppData/LocalLow/Contingent99/Wizard of Legend`
+Both players need their own copy of the game, Steam, and the same mod version. Close the game and back up your saves before installing. The package uses your existing game installation; it does not contain the game.
 
-## Platform support
+For Windows, extract the full release to a separate directory and run its Install-Duo.ps1 against your game directory. Launch through Steam. The installer preserves an existing input configuration and backs up replaced files.
 
-| Platform | Status |
-|---|---|
-| Windows | Supported and tested |
-| Linux / Steam Deck (via Proton) | Should work (uses the Windows version of the game) - not yet tested |
-| macOS | Untested - may work, see the macOS notes below |
+For Proton, force the Windows version of the game in Steam, run the included Install-Duo-Proton.sh against the game directory, and use the BepInEx winhttp override described in the Proton guide. **Proton installation is prepared, but runtime gameplay has not been independently qualified.** Native Linux and macOS are not supported by this Windows bridge package.
 
-Players on different platforms can play together as long as everyone has the same mod version.
+## What this fork adds
 
-## Installation
+- Two-player sessions over Steam Relay, without manual port forwarding.
+- Local play with a separate physical keyboard and gamepad assigned to each player. On different PCs, each player uses their own ordinary keyboard/mouse or gamepad.
+- English device and session menus. F6 opens device setup; F7 opens session controls. The large session panel is hidden during play.
+- Host-owned progression for the shared session, with the guest's personal save preserved separately.
+- Replication of player configuration, enemies, elemental boss lifecycle, room gates, wallets, shop stock/prices, purchases and actual host-chosen chest/ground rewards.
+- Local movement prediction, bounded reconciliation and enemy interpolation. This is **not full rollback networking**.
 
-### Step 1 - Install BepInEx 5 (the mod loader)
+The upstream project also contains direct-IP and 3–4-player/versus code. This fork's supported development target and release configuration are **two players**; the inherited modes are not a promise of qualification here.
 
-Download **BepInEx 5.4.x** (5.4.23 is tested) from the
-[BepInEx releases page](https://github.com/BepInEx/BepInEx/releases). Use version 5, not 6.
+## Current state
 
-**Windows**
-1. Download `BepInEx_win_x64_5.4.x.zip`.
-2. Extract it into your Wizard of Legend folder, next to `WizardOfLegend.exe`
-   (in Steam: right-click the game > Manage > Browse local files).
-3. Start the game once and quit. A `BepInEx/plugins` folder now exists.
+Version 1.3.6 / protocol 15. Tested against Steam build 8336037, Unity 5.6.7, Mono.
 
-**Linux / Steam Deck (Proton)**
-1. Download `BepInEx_win_x64_5.4.x.zip` (the Windows version - the game runs through Proton).
-2. Extract it into the game folder, next to `WizardOfLegend.exe`.
-3. In Steam, open the game's Properties > Launch Options and enter:
-   `WINEDLLOVERRIDES="winhttp=n,b" %command%`
-4. Start the game once and quit.
+Automated checks drive two real, isolated Windows game instances. Focused cases cover native attacks, Tab, movement/portals, death/ghost/revival, gates, spike dashes, shop and wallet state, boss rewards and reconnects. Tests include variable target RTT 150–500 ms, and separate spike-dash cases measured around 507–518 ms. See [test scope and limitations](docs/TESTING.md).
 
-**macOS (untested)**
-1. Download the macOS/Unix build of BepInEx 5.4.x.
-2. Extract it into the game folder and follow the
-   [BepInEx installation guide](https://docs.bepinex.dev/articles/user_guide/installation/index.html)
-   to set up `run_bepinex.sh` and the Steam launch option.
-3. Start the game once and quit. If it works on your Mac, please let us know!
+**This is not a stable release or a verified full playthrough.** Human testing has found desync and high-latency combat problems. Bots have dealt genuine damage to the elemental boss, but have not completed an organic boss victory. Lifecycle tests explicitly inject boss death or a duel result before checking the native reward/restore sequence. Passing those tests does not prove a full dungeon works.
 
-### Step 2 - Install the mod
+At high latency, host-confirmed hits can still arrive late or differ from the locally predicted scene. Full hit rewind is not implemented. New-build Steam WAN, complete dungeon runs and actual Proton gameplay need more testing. A native Steam helper has also been observed surviving its parent game; synthetic shutdown checks do not certify every SDK shutdown path. See [known issues](docs/KNOWN-ISSUES.md).
 
-1. Download `WolMultiplayer-vX.Y.Z.zip` from the
-   [Releases page](https://github.com/SlightlyEpic/wizard-of-legend-multiplayer-mod/releases).
-   The same zip works on every platform.
-2. Extract it into `BepInEx/plugins/` inside your game folder, so that folder contains:
-   - `WolMultiplayer.dll`
-   - `LiteNetLib.dll`
-   - `System.Runtime.Serialization.dll`
-   - the `WolHud` folder (connection signal icons)
-3. Start the game. You should see a new **Online Multiplayer** option on the title screen.
+## Help improve it
 
-## How to play
+- [Report a bug](https://github.com/SniffRx/wizard-of-legend-duo/issues/new/choose): say which side was affected, version, platform, transport and approximate ping. Include reproduction steps and **redacted** logs from both sides when possible.
+- [Browse issues](https://github.com/SniffRx/wizard-of-legend-duo/issues) and discuss an approach before a large networking change.
+- Send a pull request with a small, explained change and the checks you ran. [Contributing guide](CONTRIBUTING.md).
+- [Build from source](docs/BUILDING.md). The plugin targets net35; the separate bridge targets .NET 8 Windows x64. No game assemblies may be uploaded.
 
-### Connecting
+This is an unofficial fan mod. It is not affiliated with or endorsed by the game's developers, publishers or Valve. MIT license; third-party components have their own notices in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-1. Everyone starts the game and picks **Online Multiplayer** on the title screen.
-2. **The host** picks **Host Game**. The screen shows "Hosting on port 7890...".
-3. **Everyone else** picks **Join Game**, types the host's IP address and presses Enter.
-   The IP is remembered for next time.
-4. Once connected you'll see "Connected!". Leave the menu - **only the host chooses what to
-   play**. Everyone else waits on the title screen and is brought along automatically.
-
-### Co-op
-
-1. The host picks **Two Players** on the title screen.
-2. The host joins with their wizard as usual. The other players appear next to them
-   automatically, with their own outfits and arcana.
-3. Play as normal: visit the hub NPCs, enter the dungeon, fight, loot and shop together.
-
-Tip: if the host has never finished the tutorial, **Two Players** starts the tutorial
-instead. The host should complete the tutorial in single player first.
-
-### Versus
-
-1. The host picks **Versus** on the title screen.
-2. Everyone fights in free-for-all rounds - the last wizard standing wins the round.
-3. When the match ends, the winner chooses rematch or exit.
-
-### Good to know
-
-- **Pausing only opens your own menu.** The game keeps running for everyone, so your wizard can
-  still be hit while you're in the menu.
-- **Each player's camera follows their own wizard.**
-- **Joining late:** players can join while the host is already playing. They're brought to the
-  host's current floor (occasionally on the next floor change).
-- **Leaving:** if a guest leaves, everyone else keeps playing. If the host leaves or the
-  connection drops, everyone returns to the title screen.
-
-## Playing over the internet
-
-The host's IP address is what other players type into **Join Game**.
-
-- **Same house / local network:** use the host's local IP address (for example `192.168.1.20`).
-- **Over the internet**, either:
-  - **Use a virtual LAN tool** (easiest) such as Tailscale, ZeroTier or Radmin VPN. Everyone
-    joins the same virtual network and uses the host's address from that tool. No router setup.
-  - **Or forward a port:** the host forwards **UDP port 7890** on their router to their computer
-    and gives friends their public IP address.
-- Only the host needs an open port. Guests don't.
-- If a firewall prompt appears when hosting, allow the game.
-
-The host plays with no delay; guests feel their connection's ping. The game plays best with
-low ping (nearby players or a local network).
-
-## Settings
-
-Settings are in `BepInEx/config/dev.wol.multiplayer.cfg`, created the first time you start the
-game with the mod. Edit it while the game is closed.
-
-| Setting | Default | What it does |
-|---|---|---|
-| `HostIP` | `127.0.0.1` | The last IP you joined (set automatically by Join Game). |
-| `UseUDP` | `true` | Network mode. Leave it on. **All players must have the same value.** |
-| `MaxPlayers` | `4` | Maximum players in the host's session (2-4). Only the host's value matters. |
-| `OwnSnapThreshold` | `1.5` | How far your own wizard may drift from the host's version before it is corrected. Higher = smoother movement on laggy connections, but corrections are bigger when they happen. |
-| `InputDelayEqualization` | `false` | Experimental fairness option: delays other players' inputs to even out the host's latency advantage in versus. |
-
-## Known limitations
-
-- Guests play with their connection's delay; the host does not. Best with low ping.
-- Some co-op details are still being polished: a few enemy animations and effects may look
-  slightly different on guests' screens, and summoned minions can behave a little differently
-  between screens.
-- The end-of-match winner text may show "P1"/"P2"-style names for players 3 and 4.
-- Maximum 4 players.
-
-## Troubleshooting
-
-**No "Online Multiplayer" option on the title screen**
-- BepInEx isn't running or the mod files are in the wrong place. Check that a
-  `BepInEx/LogOutput.log` file exists after starting the game, and that the three `.dll` files
-  are directly inside `BepInEx/plugins/`.
-- Linux / Steam Deck: check the launch option from the installation steps.
-
-**Can't connect**
-- Double-check the host's IP address.
-- Make sure the host chose **Host Game** before you pressed Enter.
-- Internet play: the host must forward **UDP 7890**, or everyone must be on the same virtual
-  LAN (see above). Allow the game through the host's firewall.
-- Everyone needs the same mod version and the same `UseUDP` setting.
-
-**"Lobby full" or version mismatch message**
-- The session already has the maximum number of players, or someone has a different mod
-  version. Everyone should install the same release.
-
-**Reporting a bug**
-Open an issue on the
-[Issues page](https://github.com/SlightlyEpic/wizard-of-legend-multiplayer-mod/issues).
-Please include `BepInEx/LogOutput.log` from every player involved, and describe what happened.
-
-## Source code and license
-
-The mod is open source under the [MIT License](LICENSE): you can read the code, audit it,
-modify it and share your changes. To build it yourself or contribute, see
-[docs/BUILDING.md](docs/BUILDING.md). Third-party components are listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-This is an unofficial fan project, not affiliated with or endorsed by the makers of Wizard of
-Legend.
-
-## Uninstalling
-
-Delete `WolMultiplayer.dll`, `LiteNetLib.dll`, `System.Runtime.Serialization.dll` and the
-`WolHud` folder from `BepInEx/plugins/`. To remove BepInEx completely, also delete the
-`BepInEx` folder, `winhttp.dll` and `doorstop_config.ini` from the game folder (and remove the
-launch option on Linux / Steam Deck / macOS).
+Development updates: [Telegram](https://t.me/serjiklife) · [Threads](https://www.threads.com/@serjiklife).
